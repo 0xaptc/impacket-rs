@@ -755,7 +755,7 @@ examples:
   impacket-rs bloodhound corp.local/admin:Password123@dc01 -o bloodhound_corp.zip
   impacket-rs bloodhound corp.local/admin@dc01 -hashes :31d6cfe0d16ae931b73c59d7e0c089c0 -json -o ./bh_output/
 "#),
-        "coerce" => Some(r#"Description: Active Directory authentication coercion suite covering MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-FSRVP (ShadowCoerce), and MS-DFSNM (DFSCoerce).
+        "coerce" => Some(r#"Description: Active Directory authentication coercion suite covering MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-FSRVP (ShadowCoerce), MS-DFSNM (DFSCoerce), and MS-TDS (MSSQL Coercion).
 
 usage: impacket-rs coerce [options] -listener <LISTENER> <target>
 
@@ -765,7 +765,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -listener <LISTENER>  Listener host/IP to coerce machine account authentication to
-  -method <METHOD>      Coercion method: all, efsr, rprn, fsrvp, dfsnm (default: all)
+  -method <METHOD>      Coercion method: all, efsr, rprn, fsrvp, dfsnm, mssql (default: all)
   -share <SHARE>        Share name for DFS / FSRVP (default: test)
   -pipe <PIPE>          Named pipe override for EFSR (default: efsrpc, fallback to lsarpc, samr)
 
@@ -1254,6 +1254,8 @@ options:
   -db <NAME>             Initial database to connect to (default: master)
   -windows-auth          Use Windows authentication (NTLM/Kerberos)
   -sql-auth              Use native SQL Server authentication
+  -steal-hash <IP>       Force outbound NTLM authentication to listener via xp_dirtree/xp_fileexist
+  -command "<SQL>"       Execute SQL batch query and exit
 
 authentication:
   -hashes LMHASH:NTHASH
