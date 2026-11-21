@@ -68,7 +68,7 @@ To make `impacket-rs` indispensable to red teams, penetration testers, and secur
 
 ```text
 v0.1.x (Current)            v0.2.0 (Q1 2027)            v0.3.0 (Q2 2027)            v0.4.0 (Q3 2027)            v1.0.0 (Q4 2027)
-74 Core Subcommands     ──► Transport & Hardening   ──► Relay & Coercion        ──► ADCS & LAPS v2          ──► C2/FFI & Ecosystem
+95 Core Subcommands     ──► Transport & Hardening   ──► Relay & Coercion        ──► ADCS & LAPS v2          ──► C2/FFI & Ecosystem
 • Pure-Rust Crypto          • Native SOCKS5/HTTP        • RPC/EPM Relay             • [MS-ICPR] / [MS-CSRA]     • C ABI / PyO3 Bindings
 • SMB/RPC/Krb5/LDAP           Proxy in Core             • WinRMS & SCCM Relay       • ESC1–ESC15 Auditor        • BloodHound CE Export
 • Static Binaries           • Full IPv6 Support         • Coerce (EFSR/RPRN/        • Shadow Credentials        • Stable 1.0 SemVer

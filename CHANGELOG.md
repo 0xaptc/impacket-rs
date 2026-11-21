@@ -21,6 +21,16 @@ This project follows **Semantic Versioning 2.0.0 (SemVer)** and the exact change
 
 ---
 
+## [Unreleased]
+
+1. Documentation & CLI Parity Hardening
+
+    * Updated documentation across `README.md`, `docs/COMMAND_REFERENCE.md`, and `docs/VISION_AND_ROADMAP.md` reflecting 95 total tools and subcommands.
+    * Added full usage syntax and practical examples for `scan`, `cldap`, `kerbrute`, `audit`, `hosts`, and `creds` in `docs/COMMAND_REFERENCE.md`.
+    * Enriched `print_usage()` in `bins/impacket-rs/src/main.rs` with `scan`, `cldap`, and `kerbrute`.
+
+---
+
 ## [v0.6.0] - 2026-11-19
 
 1. Zero-Allocation IP & CIDR Network Engine (`crates/impacket-core::net`)

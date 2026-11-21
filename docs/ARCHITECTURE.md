@@ -7,7 +7,7 @@
 ```text
 ========================================================================================================================
 TIER 4: CLI, TOOLING & ECOSYSTEM LAYER (`bins/impacket-rs`, C-ABI, PyO3)
-  • 74 Core CLI Subcommands (psexec, wmiexec, secretsdump, getTGT, getST, ticketer, ldapclient, ntlmrelayx, ...)
+  • 95 Core CLI Subcommands (psexec, wmiexec, secretsdump, scan, kerbrute, audit, hosts, creds, ...)
   • Coercion & ADCS Suites: coerce (EFSR/RPRN/FSRVP/DFSNM), whisker (Shadow Credentials), certreq, adcs (ESC1-ESC15)
   • Machine Output & Graph Integration: --format <text|json|yaml>, --bloodhound (BloodHound CE v5+ export)
   • Embedded Telemetry: High-speed logging (tracing), zero-allocation hex dumpers, and interactive terminal shells

@@ -971,6 +971,10 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  -base <BASE_DN>       Active Directory LDAP search base DN
+  -graph                Render delegation relationships as an ASCII directed graph
+  -json, --json         Output delegation relationships in machine-readable JSON format
+  -format json          Alternative flag for machine-readable JSON output
 
 authentication:
   -hashes LMHASH:NTHASH
@@ -1640,6 +1644,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -port <PORT>           DCE/RPC Endpoint Mapper port (default: 135)
+  -json, --json         Output registered endpoints in machine-readable JSON format
+  -format json          Alternative flag for machine-readable JSON output
 
 authentication:
   -hashes LMHASH:NTHASH

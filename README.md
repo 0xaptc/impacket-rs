@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/rust-1.75%2B%20(2021)-orange.svg" alt="Rust 2021 Edition"/>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen.svg" alt="Platform"/>
   <img src="https://img.shields.io/badge/arch-x86__64%20%7C%20aarch64-blueviolet.svg" alt="Architecture"/>
-  <img src="https://img.shields.io/badge/parity-100%25%20(75%20tools)-success.svg" alt="Parity"/>
+  <img src="https://img.shields.io/badge/parity-100%25%20(95%20tools)-success.svg" alt="Parity"/>
 </p>
 
 ---
@@ -33,7 +33,7 @@
 **Impacket-RS** is a modern, memory-safe, ground-up rewrite of the industry-standard [SecureAuth Impacket](https://github.com/fortra/impacket) toolkit in pure Rust. Built for security researchers, penetration testers, red teams, and system administrators, it brings **blazing speed, sub-millisecond cold starts, zero interpreter overhead, and complete compile-time memory safety** to low-level Windows network protocol manipulation.
 
 ### Key Highlights
-- **100% Upstream Parity & Beyond**: 77 CLI subcommands covering remote execution (`psexec`, `wmiexec`, `smbexec`, `atexec`), credential dumping (`secretsdump`, `ntdsdump`, `dpapi`), ADCS certificate enrollment & auditing (`certipy` across `[MS-ICPR]` & ESC1-ESC15), Shadow Credentials (`whisker` for `msDS-KeyCredentialLink`), authentication coercion (`coerce` across EFSR/RPRN/FSRVP/DFSNM), Kerberos attacks & armoring (`GetNPUsers`, `GetUserSPNs`, `getTGT`, `getST`, `raiseChild`, `ticketer` Golden/Silver/Diamond), Active Directory administration (`ldapclient`, `GetADUsers`, `trueTree`, `dnstool`, `GetLAPSPassword`), relaying (`ntlmrelayx`), packet dissection (`sniffer`), and network auditing (`rdp_check`, `mqtt_check`, `tracer`).
+- **100% Upstream Parity & Beyond**: 95 CLI subcommands covering remote execution (`psexec`, `wmiexec`, `smbexec`, `atexec`), network scanning & fingerprinting (`scan`, `cldap`, `kerbrute`), agentless security auditing (`audit host`, `audit domain`), state vault persistence (`hosts`, `creds`), credential dumping (`secretsdump`, `ntdsdump`, `dpapi`), ADCS certificate enrollment & auditing (`certipy` across `[MS-ICPR]` & ESC1-ESC15), Shadow Credentials (`whisker` for `msDS-KeyCredentialLink`), authentication coercion (`coerce` across EFSR/RPRN/FSRVP/DFSNM), Kerberos attacks & armoring (`GetNPUsers`, `GetUserSPNs`, `getTGT`, `getST`, `raiseChild`, `ticketer` Golden/Silver/Diamond), Active Directory administration (`ldapclient`, `GetADUsers`, `trueTree`, `dnstool`, `GetLAPSPassword`), relaying (`ntlmrelayx`), packet dissection (`sniffer`), and network auditing (`rdp_check`, `mqtt_check`, `tracer`).
 - **Cross-Platform Host & Target Ecosystem**: Runs natively on Linux (glibc & static musl), macOS (Apple Silicon & Intel), and Windows. Interacts with both Linux/UNIX targets (Samba, FreeIPA, OpenLDAP, MIT/Heimdal Kerberos KDC) and Windows domains across all eras (Windows 2000 through Windows Server 2025).
 - **Sub-Millisecond Cold Starts**: Starts in **< 2ms** compared to 150-250ms for Python Impacket, making it ideal for massive orchestrations and fast pivoting.
 - **5.85 Million Wire Roundtrips/sec**: Zero-allocation NDR marshaling and compile-time layout verification yield up to **60x to 100x speedups** over pure-Python encoders.

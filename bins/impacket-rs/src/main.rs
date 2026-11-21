@@ -104,6 +104,9 @@ fn print_usage() {
     println!("LIVE PROTOCOL TOOLS (target = [[domain/]user[:password]@]<host>):");
     println!("  hosts [--pwned] [clear]                              Operator vault: list/manage discovered network hosts");
     println!("  creds [add|clear] [options]                          Operator vault: list/manage captured credentials");
+    println!("  scan <TARGET> [-p PORTS] [-t THREADS]                NetExec-style multi-protocol port prober & OS fingerprinter");
+    println!("  cldap <TARGET_DC> [--timeout MS]                     Unauthenticated CLDAP Netlogon ping topology extractor (UDP/389)");
+    println!("  kerbrute -d <DOMAIN> --dc <IP> [options]             Kerberos AS-REQ pre-auth user enumerator & password sprayer");
     println!("  audit host <TARGET> [options]                        Agentless host security audit (LSA, CredGuard, WDigest, UAC, unquoted services)");
     println!("  audit domain <TARGET> [options]                      Agentless AD domain audit (Kerberoasting, AS-REP, AdminCount, delegations)");
     println!("  reg <TARGET> <action> [options]                      Windows Remote Registry CLI (query/add/delete/save over MS-RRP)");
@@ -7727,6 +7730,27 @@ fn print_rpcdump_entries(entries: &[EpmEndpointEntry]) {
     }
 }
 
+fn print_rpcdump_entries_json(entries: &[EpmEndpointEntry]) {
+    let mut records = Vec::new();
+    for entry in entries {
+        let (proto_name, provider) = match lookup_known_interface(&entry.interface_uuid) {
+            Some(info) => (info.description, info.provider_binary),
+            None => ("Unmapped MSRPC Interface", "N/A"),
+        };
+        records.push(format!(
+            "{{\"protocol\":\"{}\",\"provider\":\"{}\",\"uuid\":\"{}\",\"version_major\":{},\"version_minor\":{},\"annotation\":\"{}\",\"binding\":\"{}\"}}",
+            proto_name.replace('\\', "\\\\").replace('"', "\\\""),
+            provider.replace('\\', "\\\\").replace('"', "\\\""),
+            entry.interface_uuid,
+            entry.version_major,
+            entry.version_minor,
+            entry.annotation.replace('\\', "\\\\").replace('"', "\\\""),
+            entry.string_binding.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+    }
+    println!("[{}]", records.join(","));
+}
+
 fn cmd_rpcdump(args: &[String]) {
     let spec = match parse_target_with_hashes(args) {
         Ok(s) => s,
@@ -7736,13 +7760,35 @@ fn cmd_rpcdump(args: &[String]) {
         }
     };
     let mut port = 135u16;
-    for i in 1..args.len() {
-        if args[i] == "-port" && i + 1 < args.len() {
-            port = args[i + 1].parse().unwrap_or(135);
+    let mut format_json = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-port" if i + 1 < args.len() => {
+                port = args[i + 1].parse().unwrap_or(135);
+                i += 2;
+            }
+            "-json" | "--json" => {
+                format_json = true;
+                i += 1;
+            }
+            "-format" if i + 1 < args.len() => {
+                if args[i + 1].to_lowercase() == "json" {
+                    format_json = true;
+                }
+                i += 2;
+            }
+            _ => i += 1,
         }
     }
     match rpcdump_live(spec.effective_target_ip(), port, DEFAULT_TIMEOUT) {
-        Ok(entries) => print_rpcdump_entries(&entries),
+        Ok(entries) => {
+            if format_json {
+                print_rpcdump_entries_json(&entries);
+            } else {
+                print_rpcdump_entries(&entries);
+            }
+        }
         Err(e) => {
             eprintln!("[-] rpcdump error: {}", e);
             std::process::exit(1);
@@ -9953,9 +9999,15 @@ fn cmd_find_delegation(args: &[String]) {
                 show_graph = true;
                 i += 1;
             }
-            "-json" => {
+            "-json" | "--json" => {
                 show_json = true;
                 i += 1;
+            }
+            "-format" if i + 1 < args.len() => {
+                if args[i + 1].to_lowercase() == "json" {
+                    show_json = true;
+                }
+                i += 2;
             }
             _ => i += 1,
         }
