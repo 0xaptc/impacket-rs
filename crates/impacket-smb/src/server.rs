@@ -1303,4 +1303,95 @@ mod tests {
         let _ = fs::remove_file(&file_path);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_smbserver_open_existing_directory_with_write_access() {
+        // Regression test for issue #4 / upstream #2342:
+        // Opening existing directory with write-capable access should succeed read-only
+        // rather than failing with EISDIR or access denied.
+        let tmp_dir = std::env::temp_dir().join(format!("smb_server_dir_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let sub_dir = tmp_dir.join("subfolder");
+        fs::create_dir_all(&sub_dir).unwrap();
+
+        let config = SmbServerConfig {
+            shares: vec![
+                SmbShare::new_ipc(),
+                SmbShare::new_disk("TESTSHARE", &tmp_dir, "Test Share", false),
+            ],
+            challenge: [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            ..Default::default()
+        };
+
+        let server = SmbServer::new(config);
+        let mut state = ConnectionState::new();
+        let server_guid = [0x55u8; 16];
+
+        // 1. Negotiate
+        let neg_req = crate::build_smb2_negotiate_request(impacket_core::AdCompatProfile::UniversalAuto, [0xBB; 16]);
+        let _ = server.dispatch_packet(&neg_req, &mut state, "127.0.0.1", &server_guid, None);
+
+        // 2. Session Setup (Type 1 Negotiate)
+        let ntlm_neg = impacket_auth::NtlmNegotiateMessage {
+            flags: 0x6208_8215,
+            os_major: 10,
+            os_minor: 0,
+            os_build: 19041,
+        };
+        let ss_req_1 = crate::build_smb2_session_setup_request(1, 0, &ntlm_neg.to_bytes());
+        let _ = server.dispatch_packet(&ss_req_1, &mut state, "127.0.0.1", &server_guid, None);
+
+        // 3. Session Setup (Type 3 Authenticate)
+        let ntlm_auth = impacket_auth::NtlmAuthenticateMessage {
+            domain: "CONTOSO".into(),
+            username: "Administrator".into(),
+            workstation: "WORKSTATION".into(),
+            lm_challenge_response: vec![0u8; 24],
+            nt_challenge_response: vec![
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+                0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            encrypted_session_key: Vec::new(),
+            flags: 0x6208_8215,
+            os_major: 10,
+            os_minor: 0,
+            os_build: 19041,
+        };
+        let ss_req_2 = crate::build_smb2_session_setup_request(2, state.session_id, &ntlm_auth.to_bytes());
+        let _ = server.dispatch_packet(&ss_req_2, &mut state, "127.0.0.1", &server_guid, None);
+
+        // 4. Tree Connect
+        let tc_req = crate::build_smb2_tree_connect_request(3, state.session_id, r"\\127.0.0.1\TESTSHARE");
+        let _ = server.dispatch_packet(&tc_req, &mut state, "127.0.0.1", &server_guid, None);
+
+        // 5. Create/Open existing subdirectory "subfolder" with write-capable desired access
+        let create_req = crate::build_smb2_create_request(
+            4,
+            state.session_id,
+            state.tree_id,
+            "subfolder",
+            0x001F_01FF, // Generic write + read + execute
+            0x0000_0010, // FILE_ATTRIBUTE_DIRECTORY
+            0x0000_0007,
+            1,           // FILE_OPEN
+            0x0000_0001, // FILE_DIRECTORY_FILE
+        );
+        let create_resp = server
+            .dispatch_packet(&create_req, &mut state, "127.0.0.1", &server_guid, None)
+            .unwrap()
+            .expect("create directory response");
+
+        // Verify STATUS_SUCCESS (0)
+        let status = u32::from_le_bytes(create_resp[8..12].try_into().unwrap());
+        assert_eq!(status, 0);
+
+        // Verify handle marked as directory
+        let mut file_id = [0u8; 16];
+        file_id.copy_from_slice(&create_resp[128..144]);
+        let handle = state.open_handles.get(&file_id).expect("directory handle exists");
+        assert!(handle.is_directory);
+        assert!(handle.file.is_none());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }

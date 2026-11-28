@@ -728,4 +728,18 @@ mod tests {
         assert_eq!(cred.times.endtime, 1_762_336_800);
         assert_eq!(cred.ticket, vec![0x61, 0x08, 0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x01]);
     }
+
+    #[test]
+    fn test_principal_non_ascii_roundtrip_upstream_2377() {
+        // Regression test for issue #3 / upstream #2377:
+        // Principal with multi-byte UTF-8 name (e.g. Cyrillic "Администратор")
+        let non_ascii_user = "Администратор";
+        let realm = "CORP.LOCAL";
+        let ccache = CCache::new(Principal::new(realm, &[non_ascii_user]));
+        let serialized = ccache.to_bytes();
+
+        let parsed = CCache::parse(&serialized).expect("should parse ccache with non-ascii principal");
+        assert_eq!(parsed.primary_principal.realm, realm);
+        assert_eq!(parsed.primary_principal.components, vec![non_ascii_user]);
+    }
 }

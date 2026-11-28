@@ -32,6 +32,10 @@ This project follows **Semantic Versioning 2.0.0 (SemVer)** and the exact change
     * **RDP Restricted Admin Mode Auditing & Configuration (`crates/impacket-msrpc::rrp`)**:
         * Added `query_rdp_restricted_admin` and `set_rdp_restricted_admin` to `RrpClient` reading and writing `DisableRestrictedAdmin` in `HKLM\System\CurrentControlSet\Control\Lsa`.
         * Added `--check-restricted-admin`, `--enable-restricted-admin`, and `--disable-restricted-admin` flags to `impacket-rs rdp_check` and `reg restricted-admin`.
+    * **Upstream Parity & Bug Fixes**:
+        * **CCache Principal Encoding for Non-ASCII Names (Issue #3 / upstream #2377)**: Verified and tested UTF-8 byte length serialization in `crates/impacket-krb5::ccache` ensuring multi-byte unicode user principals (e.g. Cyrillic) round-trip properly.
+        * **SMB Server Open Existing Directory Read-Only (Issue #4 / upstream #2342)**: Verified and tested existing directory open handling with write-capable access rights in `crates/impacket-smb::server` returning `STATUS_SUCCESS` read-only handles without failing on filesystem write constraints.
+        * **LDAP Filter Escaped Octet Decoding (Issue #5 / upstream #2358)**: Added `unescape_ldap_filter_value` and `filter_equality_bytes` in `crates/impacket-ldap::asn1` to decode RFC 4515 `\XX` sequences as raw octets rather than code points, supporting arbitrary binary GUIDs/SIDs and UTF-8 multi-byte sequences.
 
 2. Next-Gen Wire Protocol Engines (`crates/impacket-ndr`, `crates/impacket-dcerpc`, `crates/impacket-smb`)
 

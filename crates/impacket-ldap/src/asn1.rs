@@ -708,11 +708,42 @@ pub fn filter_present(attr: &str) -> Vec<u8> {
 
 /// Builds an LDAP filter for `(attr=value)` (EqualityMatch, tag `0xA3`).
 pub fn filter_equality(attr: &str, value: &str) -> Vec<u8> {
+    filter_equality_bytes(attr.as_bytes(), value.as_bytes())
+}
+
+/// Builds an LDAP filter for `(attr=value)` with raw byte assertion value.
+/// RFC 4515 allows escaped octets `\XX` to represent arbitrary binary or UTF-8 bytes.
+pub fn filter_equality_bytes(attr: &[u8], value: &[u8]) -> Vec<u8> {
     let seq = der::encode_sequence(&[
-        der::encode_octet_string(attr.as_bytes()),
-        der::encode_octet_string(value.as_bytes()),
+        der::encode_octet_string(attr),
+        der::encode_octet_string(value),
     ]);
     der::encode_context_explicit(3, &seq[2..])
+}
+
+/// Unescapes an LDAP filter value string according to RFC 4515:
+/// each `\XX` (where XX is 2 hex digits) is decoded to its exact single octet byte,
+/// and unescaped characters are UTF-8 encoded.
+pub fn unescape_ldap_filter_value(value: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 2 < bytes.len() {
+            let h1 = bytes[i + 1];
+            let h2 = bytes[i + 2];
+            let d1 = (h1 as char).to_digit(16);
+            let d2 = (h2 as char).to_digit(16);
+            if let (Some(n1), Some(n2)) = (d1, d2) {
+                out.push(((n1 << 4) | n2) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Builds an LDAP filter for `(&(f1)(f2)...)` (And, tag `0xA0`).
@@ -931,6 +962,31 @@ mod tests {
         assert_eq!(
             parsed_msg.controls[0].parse_paged_results_cookie().unwrap(),
             cookie
+        );
+    }
+
+    #[test]
+    fn test_ldap_unescape_filter_value_upstream_2358() {
+        // Issue #5 / Upstream #2358: RFC 4515 escaped octets decoded as octets
+        // 1. Binary value (GUID / SID bytes with special chars like 0x28 '(')
+        let binary_escaped = r"\a1\00\ff\28";
+        assert_eq!(
+            unescape_ldap_filter_value(binary_escaped),
+            vec![0xa1, 0x00, 0xff, 0x28]
+        );
+
+        // 2. Escaped UTF-8 value: Jos\c3\a9 -> José
+        let utf8_escaped = r"Jos\c3\a9";
+        assert_eq!(
+            unescape_ldap_filter_value(utf8_escaped),
+            "José".as_bytes()
+        );
+
+        // 3. Unescaped UTF-8 value: José -> José
+        let utf8_raw = "José";
+        assert_eq!(
+            unescape_ldap_filter_value(utf8_raw),
+            "José".as_bytes()
         );
     }
 }
