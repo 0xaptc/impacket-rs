@@ -307,6 +307,16 @@ impl DcomObject {
     }
 }
 
+/// Formats a command string to stream its stdout and stderr directly to a Windows Named Pipe
+/// (`\\.\pipe\<pipe_name>`), avoiding any file writes to disk on `ADMIN$` or `C$`.
+pub fn build_zero_disk_cmd_line(pipe_name: &str, command: &str) -> String {
+    format!(
+        r"%COMSPEC% /Q /c {} > \\.\pipe\{} 2>&1",
+        command,
+        pipe_name.trim_start_matches(r"\\.\pipe\").trim_start_matches(r"\pipe\")
+    )
+}
+
 /// Runs `command` on `host` via WMI `Win32_Process::Create` (`examples/wmiexec.py`),
 /// capturing stdout+stderr via SMB loopback share redirection.
 #[allow(clippy::too_many_arguments)]

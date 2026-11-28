@@ -21,22 +21,60 @@ This project follows **Semantic Versioning 2.0.0 (SemVer)** and the exact change
 
 ---
 
-## [Unreleased]
+## [v0.7.0] - 2026-11-28
 
-1. Documentation & CLI Parity Hardening
+1. Universal Authentication & Unified Credential Architecture (`crates/impacket-core::auth`, SMB, LDAP, MSSQL)
 
-    * Updated documentation across `README.md`, `docs/COMMAND_REFERENCE.md`, and `docs/VISION_AND_ROADMAP.md` reflecting 95 total tools and subcommands.
-    * Added full usage syntax and practical examples for `scan`, `cldap`, `kerbrute`, `audit`, `hosts`, and `creds` in `docs/COMMAND_REFERENCE.md`.
-    * Enriched `print_usage()` in `bins/impacket-rs/src/main.rs` with `scan`, `cldap`, and `kerbrute`.
+    * **Unified `Credential` Enum & `Authenticatable` Trait**:
+        * Implemented `Credential` enum supporting `Password`, `NtHash`, `KerberosTicket` (ccache/kirbi), `KerberosKey` (AES/RC4), `PfxCertificate` (PKINIT), and `Anonymous`.
+        * Added async `Authenticatable` trait implemented uniformly across `SmbConnection`, `LdapClient`, and `MssqlClient`.
+        * Added universal credential CLI flags (`-p`, `-hashes`, `-aesKey`, `-k`, `-dc-ip`, `-target-ip`, `-proxy`) across `impacket-rs` tools.
+    * **RDP Restricted Admin Mode Auditing & Configuration (`crates/impacket-msrpc::rrp`)**:
+        * Added `query_rdp_restricted_admin` and `set_rdp_restricted_admin` to `RrpClient` reading and writing `DisableRestrictedAdmin` in `HKLM\System\CurrentControlSet\Control\Lsa`.
+        * Added `--check-restricted-admin`, `--enable-restricted-admin`, and `--disable-restricted-admin` flags to `impacket-rs rdp_check` and `reg restricted-admin`.
 
-2. Cross-Service IIS & MSSQL NTLM Coercion Engine (`crates/impacket-mssql::client` & `coerce`)
+2. Next-Gen Wire Protocol Engines (`crates/impacket-ndr`, `crates/impacket-dcerpc`, `crates/impacket-smb`)
 
-    * **MSSQL UNC Path Coercion (`crates/impacket-mssql::client`)**:
-        * Implemented `coerce_unc_auth` on `MssqlClient` executing `EXEC master..xp_dirtree '<UNC>', 1, 1` with fallback to `EXEC master..xp_fileexist '<UNC>'`.
-        * Forces SQL Server instances and domain-joined IIS service accounts to send outbound NTLM authentication to attacker listeners or relay targets.
-    * **CLI Coercion Subcommands (`bins/impacket-rs`)**:
-        * Added `-steal-hash <ATTACKER_IP>` flag and interactive `steal_hash <IP>` REPL command to `impacket-rs mssqlclient`.
-        * Added `mssql` coercion method (`-method mssql`) to `impacket-rs coerce` for unified authentication coercion alongside EFSR, RPRN, FSRVP, and DFSNM.
+    * **64-bit NDR64 Transfer Syntax Engine (`crates/impacket-ndr`)**:
+        * Implemented full NDR64 transfer syntax (`71710533-beba-4937-8319-b5dbef9ccc36` v1.0) with 8-byte pointer alignments, 64-bit conformant array counts, and structure trailing gaps matching modern 64-bit Windows RPC runtimes.
+    * **MSRPC Verification Trailers (`crates/impacket-dcerpc`)**:
+        * Implemented `[MS-RPCE]` Section 2.2.2.13 `rpc_sec_vt` verification trailers (`RPC_SEC_VT_SIGNATURE`, `rpc_sec_vt_bitmask`, `RpcSecVtHeader2`) protecting RPC stubs against tamper on hardened Windows RPC endpoints (`RestrictRemoteClients=2`).
+    * **SMB2 Related Request Compounding (`crates/impacket-smb`)**:
+        * Implemented compound request pipelining (`build_compound_request`, `parse_compound_responses`, `send_compound`) with `SMB2_FLAGS_RELATED_OPERATIONS` and volatile sentinel FileId `0xFFFFFFFFFFFFFFFF`.
+        * Added `compound_write_file` and `compound_read_file` collapsing `CREATE` + `WRITE`/`READ` + `CLOSE` into a single network round-trip.
+    * **SMB 3.1.1 Pre-Auth Integrity & Ciphers (`crates/impacket-smb`)**:
+        * Bound session encryption keys to rolling SHA-512 pre-authentication integrity hashes across `NEGOTIATE` and `SESSION_SETUP` with AES-256-GCM and AES-128-GCM cipher selection.
+
+3. Stealth Kerberos & ADCS Takeover Mesh (`crates/impacket-krb5::ticketer`, `crates/impacket-adcs::auditor`)
+
+    * **Sapphire PAC Transplanting Engine (`crates/impacket-krb5::ticketer`)**:
+        * Added `forge_sapphire_ticket` grafting authentic, unmodified KDC-signed PAC payloads directly into base tickets, completely bypassing KB5008380 PAC signature validation.
+        * Added `-sapphire <PAC_FILE>` option to `impacket-rs ticketer` with automatic PAC extraction from raw `.pac`, `.ccache`, and `.kirbi` files.
+    * **RFC 6113 Kerberos FAST Armoring (`crates/impacket-krb5::fast`)**:
+        * Verified `PA-FX-FAST` armoring in AS-REQ pre-authentication exchanges with machine armor tickets.
+    * **Extended ADCS CA Auditor (`crates/impacket-adcs::auditor`)**:
+        * Added `Esc5` (PKI network architecture/container ACLs) and `Esc7` (ManageCA/ManageCertificates rights) vulnerability auditing rules and `audit_enterprise_ca_full`.
+    * **CLI Coercion & Relay Mesh**:
+        * Added `relay` alias for `impacket-rs ntlmrelayx`.
+
+4. Zero-Disk Execution Engine & OPSEC Telemetry Profiler (`crates/impacket-core::winrm`, `crates/impacket-smb`, `crates/impacket-msrpc`, `impacket-rs`)
+
+    * **Pure-Rust WinRM WS-Management Engine (`crates/impacket-core::winrm`)**:
+        * Implemented native WS-Management SOAP XML client (Shell creation, Command execution, Output streaming, Shell deletion) over HTTP/5985 and HTTPS/5986 without external dependencies.
+    * **Zero-Disk Named Pipe Streaming (`crates/impacket-smb` & `crates/impacket-msrpc::exec`)**:
+        * Added `read_named_pipe_stream` on `SmbConnection` and `build_zero_disk_cmd_line` streaming command output directly to `\\.\pipe\<name>` with zero `.tmp` files written to `ADMIN$` or `C$`.
+    * **OPSEC Telemetry Risk Profiler (`impacket-rs`)**:
+        * Implemented `print_opsec_profile` predicting Windows Event Log IDs (EID 7045, 4688, 4698, 5145, 5861) and EDR tripwires.
+        * Added `--opsec` flag to `psexec`, `smbexec`, `wmiexec`, `atexec`, and `dcomexec`, and standalone command `impacket-rs opsec <tool|all>`.
+
+5. Documentation, CLI Parity & Dissector Suite
+
+    * **Synthetic Protocol Dissector Suite (`cmd_sniffer`)**:
+        * Integrated synthetic packet dissector benchmark in `impacket-rs sniffer -test` and unit test suite verifying SMB2, DCE/RPC, Kerberos, LDAP, TDS, and MQTT frames.
+    * **Cross-Service IIS & MSSQL NTLM Coercion Engine (`crates/impacket-mssql::client` & `coerce`)**:
+        * Added `coerce_unc_auth` on `MssqlClient` and `-steal-hash` in `mssqlclient` and `coerce`.
+    * **CLI Parity & Help System**:
+        * Updated `README.md`, `COMMAND_REFERENCE.md`, `VISION_AND_ROADMAP.md`, and completions.
 
 ---
 

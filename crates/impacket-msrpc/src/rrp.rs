@@ -990,6 +990,25 @@ impl<T: RpcTransport> RrpClient<T> {
             remediation: "Set requiresecuritysignature=1 under LanmanServer\\Parameters to prevent NTLM Relay to SMB.".into(),
         };
 
+        // 8. RDP Restricted Admin Mode (DisableRestrictedAdmin)
+        let dra_val = read_dword(
+            self,
+            r"SYSTEM\CurrentControlSet\Control\Lsa",
+            "DisableRestrictedAdmin",
+        );
+        let rdp_restricted_admin = RegistryCheckResult {
+            key: r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa".into(),
+            value_name: "DisableRestrictedAdmin".into(),
+            raw_value: dra_val,
+            status: match dra_val {
+                Some(0) => "Restricted Admin Mode Enabled (Pass-the-Hash / NTLM over RDP allowed)".into(),
+                Some(1) => "Restricted Admin Mode Explicitly Disabled".into(),
+                _ => "Default / Disabled (Restricted Admin not configured)".into(),
+            },
+            vulnerable: dra_val == Some(0),
+            remediation: "Set DisableRestrictedAdmin=1 under Control\\Lsa to prevent Pass-the-Hash RDP access, or set to 0 to enable RDP PtH without plaintext credential leakage.".into(),
+        };
+
         let _ = self.close_key(&hklm);
 
         Ok(RemoteHostSecurityReport {
@@ -1000,7 +1019,57 @@ impl<T: RpcTransport> RrpClient<T> {
             local_account_token_filter,
             always_install_elevated,
             smb_signing_required,
+            rdp_restricted_admin,
         })
+    }
+
+    /// Queries whether RDP Restricted Admin mode is enabled on the remote host via `[MS-RRP]`.
+    /// Returns `Ok(true)` if `DisableRestrictedAdmin == 0` under `HKLM\SYSTEM\CurrentControlSet\Control\Lsa`.
+    pub fn query_rdp_restricted_admin(&mut self) -> Result<bool, CoreError> {
+        let hklm = self.open_local_machine(KEY_READ)?;
+        let key = match self.open_key(&hklm, r"SYSTEM\CurrentControlSet\Control\Lsa", KEY_READ) {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = self.close_key(&hklm);
+                return Err(e);
+            }
+        };
+        let res = match self.query_value(&key, "DisableRestrictedAdmin") {
+            Ok((reg_type::REG_DWORD, data)) if data.len() >= 4 => {
+                let val = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                Ok(val == 0)
+            }
+            Ok(_) => Ok(false),
+            Err(_) => Ok(false),
+        };
+        let _ = self.close_key(&key);
+        let _ = self.close_key(&hklm);
+        res
+    }
+
+    /// Enables or disables RDP Restricted Admin mode on the remote host via `[MS-RRP]`.
+    /// When `enable` is true, sets `DisableRestrictedAdmin = 0` (REG_DWORD) under
+    /// `HKLM\SYSTEM\CurrentControlSet\Control\Lsa`.
+    /// When `enable` is false, sets `DisableRestrictedAdmin = 1` (REG_DWORD).
+    pub fn set_rdp_restricted_admin(&mut self, enable: bool) -> Result<(), CoreError> {
+        let hklm = self.open_local_machine(KEY_READ | KEY_WRITE)?;
+        let key = match self.open_key(
+            &hklm,
+            r"SYSTEM\CurrentControlSet\Control\Lsa",
+            KEY_READ | KEY_WRITE,
+        ) {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = self.close_key(&hklm);
+                return Err(e);
+            }
+        };
+        let val: u32 = if enable { 0 } else { 1 };
+        let data = val.to_le_bytes().to_vec();
+        let res = self.set_value(&key, "DisableRestrictedAdmin", reg_type::REG_DWORD, &data);
+        let _ = self.close_key(&key);
+        let _ = self.close_key(&hklm);
+        res
     }
 }
 
@@ -1025,6 +1094,7 @@ pub struct RemoteHostSecurityReport {
     pub local_account_token_filter: RegistryCheckResult,
     pub always_install_elevated: RegistryCheckResult,
     pub smb_signing_required: RegistryCheckResult,
+    pub rdp_restricted_admin: RegistryCheckResult,
 }
 
 impl RemoteHostSecurityReport {
@@ -1037,6 +1107,7 @@ impl RemoteHostSecurityReport {
             &self.local_account_token_filter,
             &self.always_install_elevated,
             &self.smb_signing_required,
+            &self.rdp_restricted_admin,
         ]
     }
 
@@ -1200,33 +1271,33 @@ mod tests {
         assert_eq!(format_reg_data(reg_type::REG_BINARY, &enc_bin), "deadbeefcafe");
     }
 
+    fn dword_resp(val: u32) -> Vec<u8> {
+        let mut query_resp = Vec::new();
+        query_resp.extend_from_slice(&REFERENT_BASE.to_le_bytes());
+        query_resp.extend_from_slice(&reg_type::REG_DWORD.to_le_bytes());
+        query_resp.extend_from_slice(&(REFERENT_BASE + 4).to_le_bytes());
+        let val_bytes = val.to_le_bytes();
+        query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        query_resp.extend_from_slice(&0u32.to_le_bytes());
+        query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        query_resp.extend_from_slice(&val_bytes);
+        while query_resp.len() % 4 != 0 {
+            query_resp.push(0);
+        }
+        query_resp.extend_from_slice(&(REFERENT_BASE + 8).to_le_bytes());
+        query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        query_resp.extend_from_slice(&(REFERENT_BASE + 12).to_le_bytes());
+        query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        query_resp.extend_from_slice(&0u32.to_le_bytes());
+        query_resp
+    }
+
     #[test]
     fn test_audit_security_settings() {
         let hklm = [0x11u8; 20];
         let sub = [0x22u8; 20];
 
-        fn dword_resp(val: u32) -> Vec<u8> {
-            let mut query_resp = Vec::new();
-            query_resp.extend_from_slice(&REFERENT_BASE.to_le_bytes());
-            query_resp.extend_from_slice(&reg_type::REG_DWORD.to_le_bytes());
-            query_resp.extend_from_slice(&(REFERENT_BASE + 4).to_le_bytes());
-            let val_bytes = val.to_le_bytes();
-            query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
-            query_resp.extend_from_slice(&0u32.to_le_bytes());
-            query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
-            query_resp.extend_from_slice(&val_bytes);
-            while query_resp.len() % 4 != 0 {
-                query_resp.push(0);
-            }
-            query_resp.extend_from_slice(&(REFERENT_BASE + 8).to_le_bytes());
-            query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
-            query_resp.extend_from_slice(&(REFERENT_BASE + 12).to_le_bytes());
-            query_resp.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
-            query_resp.extend_from_slice(&0u32.to_le_bytes());
-            query_resp
-        }
-
-        // Mock response sequence for 7 checks:
+        // Mock response sequence for 8 checks:
         // 1. OpenLocalMachine
         // 2. RunAsPPL: open_key -> query_value(1) -> close_key
         // 3. LsaCfgFlags: open_key -> query_value(0) -> close_key
@@ -1235,7 +1306,8 @@ mod tests {
         // 6. LocalAccountTokenFilter: open_key -> query_value(1) -> close_key
         // 7. AlwaysInstallElevated: open_key -> query_value(0) -> close_key
         // 8. LanmanServer requiresecuritysignature: open_key -> query_value(1) -> close_key
-        // 9. CloseKey(hklm)
+        // 9. DisableRestrictedAdmin: open_key -> query_value(0) -> close_key
+        // 10. CloseKey(hklm)
         let mock = MockRrp::new(vec![
             handle_resp(hklm),
             // RunAsPPL (1 = safe)
@@ -1266,6 +1338,10 @@ mod tests {
             handle_resp(sub),
             dword_resp(1),
             error_resp(),
+            // DisableRestrictedAdmin (0 = enabled/vulnerable)
+            handle_resp(sub),
+            dword_resp(0),
+            error_resp(),
             // Close HKLM
             error_resp(),
         ]);
@@ -1280,8 +1356,37 @@ mod tests {
         assert!(rep.local_account_token_filter.vulnerable);
         assert!(!rep.always_install_elevated.vulnerable);
         assert!(!rep.smb_signing_required.vulnerable);
+        assert!(rep.rdp_restricted_admin.vulnerable);
 
         let vulns = rep.vulnerable_checks();
-        assert_eq!(vulns.len(), 3);
+        assert_eq!(vulns.len(), 4);
+    }
+
+    #[test]
+    fn test_rdp_restricted_admin_query_and_set() {
+        let hklm = [1u8; 20];
+        let sub = [2u8; 20];
+
+        // Mock for query: open_local_machine -> open_key -> query_value(0) -> close_key -> close_hklm
+        let mock_query = MockRrp::new(vec![
+            handle_resp(hklm),
+            handle_resp(sub),
+            dword_resp(0),
+            error_resp(),
+            error_resp(),
+        ]);
+        let mut client = RrpClient::new(mock_query);
+        assert!(client.query_rdp_restricted_admin().unwrap());
+
+        // Mock for set: open_local_machine -> open_key -> set_value -> close_key -> close_hklm
+        let mock_set = MockRrp::new(vec![
+            handle_resp(hklm),
+            handle_resp(sub),
+            error_resp(), // set_value returns error_resp with 0 (ERROR_SUCCESS)
+            error_resp(),
+            error_resp(),
+        ]);
+        let mut client2 = RrpClient::new(mock_set);
+        assert!(client2.set_rdp_restricted_admin(true).is_ok());
     }
 }

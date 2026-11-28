@@ -10,7 +10,8 @@ pub mod csr;
 pub mod icpr;
 
 pub use auditor::{
-    audit_certificate_template, audit_enterprise_ca, CertificateTemplateInfo, EscVulnerability,
+    audit_certificate_template, audit_enterprise_ca, audit_enterprise_ca_full,
+    CertificateTemplateInfo, EscVulnerability,
 };
 pub use csr::{generate_pkcs10_csr, parse_rsa_private_key, CsrOptions};
 pub use icpr::{

@@ -7,7 +7,7 @@
 
 use impacket_core::CoreError;
 use impacket_ndr::{ndr_struct, NdrDeserialize, NdrReader, NdrSerialize, NdrWriter};
-pub use impacket_ndr::RpcUuid;
+pub use impacket_ndr::{NdrVersion, RpcSyntaxId, RpcUuid};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -439,6 +439,247 @@ impl RpcRequestPdu {
             writer.write_bytes(auth_value);
         }
         writer.into_bytes()
+    }
+
+    /// Serializes an RPC request with an optional verification trailer (`rpc_sec_verification_trailer`),
+    /// `sec_trailer`, and auth token (`[MS-RPCE]` 2.2.2.13).
+    pub fn to_bytes_with_vt(
+        &self,
+        vt: Option<&RpcVerificationTrailer>,
+        trailer: Option<&SecTrailer>,
+        auth_value: &[u8],
+    ) -> Vec<u8> {
+        let vt_bytes = vt.map(|v| v.to_bytes()).unwrap_or_default();
+        let vt_pad = if !vt_bytes.is_empty() {
+            let rem = self.stub_data.len() % 4;
+            if rem != 0 { 4 - rem } else { 0 }
+        } else {
+            0
+        };
+
+        let body_len_before_sec = 24 + self.stub_data.len() + vt_pad + vt_bytes.len();
+        let sec_pad = if trailer.is_some() {
+            let rem = body_len_before_sec % 16;
+            if rem != 0 { 16 - rem } else { 0 }
+        } else {
+            0
+        };
+
+        let auth_trailer_len = if trailer.is_some() {
+            8 + auth_value.len()
+        } else {
+            0
+        };
+
+        let frag_len = (body_len_before_sec + sec_pad + auth_trailer_len) as u16;
+        let auth_len = auth_value.len() as u16;
+
+        let mut writer = NdrWriter::with_capacity(frag_len as usize);
+        let hdr = RpcCommonHeader::new(pdu_type::RPC_REQUEST, frag_len, auth_len, self.call_id);
+        hdr.ndr_serialize(&mut writer);
+        writer.write_u32(self.stub_data.len() as u32);
+        writer.write_u16(self.context_id);
+        writer.write_u16(self.opnum);
+        writer.write_bytes(&self.stub_data);
+
+        if !vt_bytes.is_empty() {
+            if vt_pad > 0 {
+                writer.write_bytes(&vec![0u8; vt_pad]);
+            }
+            writer.write_bytes(&vt_bytes);
+        }
+
+        if let Some(t) = trailer {
+            if sec_pad > 0 {
+                writer.write_bytes(&vec![0u8; sec_pad]);
+            }
+            let mut adj_trailer = t.clone();
+            adj_trailer.auth_pad_length = sec_pad as u8;
+            adj_trailer.ndr_serialize(&mut writer);
+            writer.write_bytes(auth_value);
+        }
+
+        writer.into_bytes()
+    }
+}
+
+/// Fixed 16-byte signature identifying an RPC Verification Trailer (`[MS-RPCE]` 2.2.2.13).
+pub const RPC_SEC_VT_SIGNATURE: [u8; 16] = [
+    0x8a, 0xe3, 0x13, 0x71, 0x02, 0xf4, 0x36, 0x71,
+    0xa1, 0x47, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+pub mod rpc_sec_vt_command {
+    pub const BITMASK: u16 = 0x0001;
+    pub const PCONTEXT: u16 = 0x0002;
+    pub const HEADER2: u16 = 0x0003;
+    pub const MUST_UNDERSTAND: u16 = 0x8000;
+}
+
+pub mod rpc_sec_vt_bitmask {
+    pub const CLIENT_SUPPORTS_HEADER_SIGNING: u32 = 0x0000_0001;
+    pub const PCONTEXT_PRESENT: u32 = 0x0000_0002;
+    pub const HEADER2_PRESENT: u32 = 0x0000_0004;
+}
+
+/// Verification Trailer Header2 command payload (`[MS-RPCE]` 2.2.2.13.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpcSecVtHeader2 {
+    pub ptype: u8,
+    pub reserved1: u8,
+    pub reserved2: u16,
+    pub drep: [u8; 4],
+    pub call_id: u32,
+    pub context_id: u16,
+    pub opnum: u16,
+}
+
+impl RpcSecVtHeader2 {
+    pub fn for_request(call_id: u32, context_id: u16, opnum: u16) -> Self {
+        Self {
+            ptype: pdu_type::RPC_REQUEST,
+            reserved1: 0,
+            reserved2: 0,
+            drep: [0x10, 0x00, 0x00, 0x00], // Little-endian, ASCII, IEEE
+            call_id,
+            context_id,
+            opnum,
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[0] = self.ptype;
+        b[1] = self.reserved1;
+        b[2..4].copy_from_slice(&self.reserved2.to_le_bytes());
+        b[4..8].copy_from_slice(&self.drep);
+        b[8..12].copy_from_slice(&self.call_id.to_le_bytes());
+        b[12..14].copy_from_slice(&self.context_id.to_le_bytes());
+        b[14..16].copy_from_slice(&self.opnum.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self, CoreError> {
+        if b.len() < 16 {
+            return Err(CoreError::BufferUnderflow { needed: 16, available: b.len() });
+        }
+        Ok(Self {
+            ptype: b[0],
+            reserved1: b[1],
+            reserved2: u16::from_le_bytes([b[2], b[3]]),
+            drep: [b[4], b[5], b[6], b[7]],
+            call_id: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+            context_id: u16::from_le_bytes([b[12], b[13]]),
+            opnum: u16::from_le_bytes([b[14], b[15]]),
+        })
+    }
+}
+
+/// MSRPC Security Verification Trailer (`[MS-RPCE]` Section 2.2.2.13).
+/// Protects against man-in-the-middle downgrade of presentation contexts and PDU headers
+/// when communicating with hardened Windows RPC servers (`RestrictRemoteClients = 2`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RpcVerificationTrailer {
+    pub bitmask: Option<u32>,
+    pub pcontext: Option<(RpcSyntaxId, RpcSyntaxId)>,
+    pub header2: Option<RpcSecVtHeader2>,
+}
+
+impl RpcVerificationTrailer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Constructs a standard verification trailer for an authenticated RPC request.
+    pub fn for_request(
+        abstract_syntax: RpcSyntaxId,
+        transfer_syntax: RpcSyntaxId,
+        call_id: u32,
+        context_id: u16,
+        opnum: u16,
+    ) -> Self {
+        let bitmask = rpc_sec_vt_bitmask::PCONTEXT_PRESENT | rpc_sec_vt_bitmask::HEADER2_PRESENT;
+        Self {
+            bitmask: Some(bitmask),
+            pcontext: Some((abstract_syntax, transfer_syntax)),
+            header2: Some(RpcSecVtHeader2::for_request(call_id, context_id, opnum)),
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(96);
+        buf.extend_from_slice(&RPC_SEC_VT_SIGNATURE);
+
+        // 1. Bitmask command
+        if let Some(mask) = self.bitmask {
+            buf.extend_from_slice(&(rpc_sec_vt_command::BITMASK | rpc_sec_vt_command::MUST_UNDERSTAND).to_le_bytes());
+            buf.extend_from_slice(&4u16.to_le_bytes()); // Length = 4
+            buf.extend_from_slice(&mask.to_le_bytes());
+        }
+
+        // 2. PContext command
+        if let Some((abstract_syntax, transfer_syntax)) = &self.pcontext {
+            buf.extend_from_slice(&(rpc_sec_vt_command::PCONTEXT | rpc_sec_vt_command::MUST_UNDERSTAND).to_le_bytes());
+            buf.extend_from_slice(&40u16.to_le_bytes()); // Length = 40 (20 + 20)
+            buf.extend_from_slice(&abstract_syntax.to_le_bytes());
+            buf.extend_from_slice(&transfer_syntax.to_le_bytes());
+        }
+
+        // 3. Header2 command
+        if let Some(h2) = &self.header2 {
+            buf.extend_from_slice(&(rpc_sec_vt_command::HEADER2 | rpc_sec_vt_command::MUST_UNDERSTAND).to_le_bytes());
+            buf.extend_from_slice(&16u16.to_le_bytes()); // Length = 16
+            buf.extend_from_slice(&h2.to_bytes());
+        }
+
+        buf
+    }
+
+    pub fn parse(data: &[u8]) -> Result<Option<Self>, CoreError> {
+        if data.len() < 16 || data[..16] != RPC_SEC_VT_SIGNATURE {
+            return Ok(None);
+        }
+        let mut pos = 16;
+        let mut vt = Self::default();
+
+        while pos + 4 <= data.len() {
+            let cmd = u16::from_le_bytes([data[pos], data[pos + 1]]);
+            let len = u16::from_le_bytes([data[pos + 2], data[pos + 3]]) as usize;
+            pos += 4;
+
+            if pos + len > data.len() {
+                return Err(CoreError::BufferUnderflow { needed: pos + len, available: data.len() });
+            }
+
+            let cmd_type = cmd & !rpc_sec_vt_command::MUST_UNDERSTAND;
+            let val = &data[pos..pos + len];
+            pos += len;
+
+            match cmd_type {
+                rpc_sec_vt_command::BITMASK if val.len() >= 4 => {
+                    vt.bitmask = Some(u32::from_le_bytes([val[0], val[1], val[2], val[3]]));
+                }
+                rpc_sec_vt_command::PCONTEXT if val.len() >= 40 => {
+                    let mut b1 = [0u8; 20];
+                    let mut b2 = [0u8; 20];
+                    b1.copy_from_slice(&val[0..20]);
+                    b2.copy_from_slice(&val[20..40]);
+                    vt.pcontext = Some((RpcSyntaxId::from_le_bytes(b1), RpcSyntaxId::from_le_bytes(b2)));
+                }
+                rpc_sec_vt_command::HEADER2 if val.len() >= 16 => {
+                    vt.header2 = Some(RpcSecVtHeader2::from_bytes(&val[0..16])?);
+                }
+                _ => {}
+            }
+
+            // Align pos to 4 bytes
+            let rem = pos % 4;
+            if rem != 0 {
+                pos += 4 - rem;
+            }
+        }
+
+        Ok(Some(vt))
     }
 }
 
@@ -1543,5 +1784,47 @@ mod tests {
         assert_eq!(np_entry.tcp_port(), None);
         assert!(np_entry.is_ncacn_np());
         assert_eq!(np_entry.named_pipe(), Some(r"\PIPE\samr"));
+    }
+
+    #[test]
+    fn test_rpc_verification_trailer_roundtrip() {
+        let abstract_syntax = RpcSyntaxId::new(
+            RpcUuid::new(0x1234_5678, 0x1234, 0x5678, [1, 2, 3, 4, 5, 6, 7, 8]),
+            1,
+            0,
+        );
+        let transfer_syntax = RpcSyntaxId::ndr64();
+        let vt = RpcVerificationTrailer::for_request(abstract_syntax, transfer_syntax, 42, 1, 7);
+
+        let bytes = vt.to_bytes();
+        assert_eq!(&bytes[..16], &RPC_SEC_VT_SIGNATURE);
+
+        let parsed = RpcVerificationTrailer::parse(&bytes).unwrap().unwrap();
+        assert_eq!(parsed.bitmask, vt.bitmask);
+        assert_eq!(parsed.pcontext, vt.pcontext);
+        assert_eq!(parsed.header2, vt.header2);
+
+        // Test PDU serialization with verification trailer + sec_trailer
+        let req = RpcRequestPdu {
+            call_id: 42,
+            context_id: 1,
+            opnum: 7,
+            stub_data: vec![0xAA; 15], // unaligned
+        };
+
+        let sec = SecTrailer {
+            auth_type: rpc_auth_type::RPC_C_AUTHN_WINNT,
+            auth_level: rpc_auth_level::RPC_C_AUTHN_LEVEL_PKT_INTEGRITY,
+            auth_pad_length: 0,
+            auth_reserved: 0,
+            auth_context_id: 1,
+        };
+        let auth_token = [0xFF; 16];
+
+        let pdu_bytes = req.to_bytes_with_vt(Some(&vt), Some(&sec), &auth_token);
+        assert!(!pdu_bytes.is_empty());
+        // Verify frag_length in header equals total PDU bytes
+        let frag_len = u16::from_le_bytes([pdu_bytes[8], pdu_bytes[9]]) as usize;
+        assert_eq!(frag_len, pdu_bytes.len());
     }
 }

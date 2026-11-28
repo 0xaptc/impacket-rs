@@ -21,22 +21,181 @@ pub trait NdrDeserialize: Sized {
     fn ndr_deserialize(reader: &mut NdrReader<'_>) -> Result<Self, CoreError>;
 }
 
+/// NDR transfer syntax protocol version ([MS-RPCE] 2.2.5).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum NdrVersion {
+    /// 32-bit NDR 2.0 (UUID: `8a885d04-1ceb-11c9-9fe8-08002b104860`, v2.0).
+    #[default]
+    Ndr20,
+    /// 64-bit NDR64 (UUID: `71710533-beba-4937-8319-b5dbef9ccc36`, v1.0).
+    Ndr64,
+}
+
+impl NdrVersion {
+    pub const fn is_ndr64(self) -> bool {
+        matches!(self, Self::Ndr64)
+    }
+
+    pub const fn pointer_size(self) -> usize {
+        match self {
+            Self::Ndr20 => 4,
+            Self::Ndr64 => 8,
+        }
+    }
+
+    pub const fn conformant_size(self) -> usize {
+        match self {
+            Self::Ndr20 => 4,
+            Self::Ndr64 => 8,
+        }
+    }
+}
+
+/// Identifies an abstract or transfer syntax in DCE/RPC ([MS-RPCE] 2.2.2.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct RpcSyntaxId {
+    pub uuid: RpcUuid,
+    pub version_major: u16,
+    pub version_minor: u16,
+}
+
+impl RpcSyntaxId {
+    pub const fn new(uuid: RpcUuid, version_major: u16, version_minor: u16) -> Self {
+        Self {
+            uuid,
+            version_major,
+            version_minor,
+        }
+    }
+
+    /// Standard 32-bit NDR 2.0 Transfer Syntax (`8a885d04-1ceb-11c9-9fe8-08002b104860` v2.0).
+    pub const fn ndr20() -> Self {
+        Self {
+            uuid: RpcUuid::new(
+                0x8a88_5d04,
+                0x1ceb,
+                0x11c9,
+                [0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60],
+            ),
+            version_major: 2,
+            version_minor: 0,
+        }
+    }
+
+    /// 64-bit NDR64 Transfer Syntax (`71710533-beba-4937-8319-b5dbef9ccc36` v1.0).
+    pub const fn ndr64() -> Self {
+        Self {
+            uuid: RpcUuid::new(
+                0x7171_0533,
+                0xbeba,
+                0x4937,
+                [0x83, 0x19, 0xb5, 0xdb, 0xef, 0x9c, 0xcc, 0x36],
+            ),
+            version_major: 1,
+            version_minor: 0,
+        }
+    }
+
+    pub fn to_le_bytes(&self) -> [u8; 20] {
+        let mut b = [0u8; 20];
+        b[0..16].copy_from_slice(&self.uuid.to_le_bytes());
+        b[16..18].copy_from_slice(&self.version_major.to_le_bytes());
+        b[18..20].copy_from_slice(&self.version_minor.to_le_bytes());
+        b
+    }
+
+    pub fn from_le_bytes(b: [u8; 20]) -> Self {
+        let mut u = [0u8; 16];
+        u.copy_from_slice(&b[0..16]);
+        let uuid = RpcUuid::from_le_bytes(u);
+        let version_major = u16::from_le_bytes([b[16], b[17]]);
+        let version_minor = u16::from_le_bytes([b[18], b[19]]);
+        Self {
+            uuid,
+            version_major,
+            version_minor,
+        }
+    }
+}
+
 /// High-speed NDR byte writer with automatic alignment padding.
 #[derive(Debug, Default, Clone)]
 pub struct NdrWriter {
     buf: Vec<u8>,
+    version: NdrVersion,
 }
 
 impl NdrWriter {
     pub fn new() -> Self {
         Self {
             buf: Vec::with_capacity(256),
+            version: NdrVersion::Ndr20,
+        }
+    }
+
+    pub fn new_ndr64() -> Self {
+        Self {
+            buf: Vec::with_capacity(256),
+            version: NdrVersion::Ndr64,
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             buf: Vec::with_capacity(cap),
+            version: NdrVersion::Ndr20,
+        }
+    }
+
+    pub fn with_version(version: NdrVersion) -> Self {
+        Self {
+            buf: Vec::with_capacity(256),
+            version,
+        }
+    }
+
+    pub fn version(&self) -> NdrVersion {
+        self.version
+    }
+
+    pub fn set_version(&mut self, version: NdrVersion) {
+        self.version = version;
+    }
+
+    /// Writes conformant array size header (u32 in NDR20, u64 in NDR64).
+    pub fn write_conformant_header(&mut self, count: usize) {
+        match self.version {
+            NdrVersion::Ndr20 => self.write_u32(count as u32),
+            NdrVersion::Ndr64 => self.write_u64(count as u64),
+        }
+    }
+
+    /// Writes varying array offset & count headers (2x u32 in NDR20, 2x u64 in NDR64).
+    pub fn write_varying_header(&mut self, offset: usize, count: usize) {
+        match self.version {
+            NdrVersion::Ndr20 => {
+                self.write_u32(offset as u32);
+                self.write_u32(count as u32);
+            }
+            NdrVersion::Ndr64 => {
+                self.write_u64(offset as u64);
+                self.write_u64(count as u64);
+            }
+        }
+    }
+
+    /// Writes pointer referent identifier (4-byte in NDR20, 8-byte in NDR64).
+    pub fn write_referent(&mut self, id: u64) {
+        match self.version {
+            NdrVersion::Ndr20 => self.write_u32(id as u32),
+            NdrVersion::Ndr64 => self.write_u64(id),
+        }
+    }
+
+    /// Aligns structure trailing gap to structure's maximum member alignment ([MS-RPCE] 2.2.5.3.4.1).
+    pub fn align_struct(&mut self, max_member_alignment: usize) {
+        if max_member_alignment > 1 {
+            self.align(max_member_alignment);
         }
     }
 
@@ -106,11 +265,72 @@ impl NdrWriter {
 pub struct NdrReader<'a> {
     data: &'a [u8],
     pos: usize,
+    version: NdrVersion,
 }
 
 impl<'a> NdrReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            version: NdrVersion::Ndr20,
+        }
+    }
+
+    pub fn new_ndr64(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            version: NdrVersion::Ndr64,
+        }
+    }
+
+    pub fn with_version(data: &'a [u8], version: NdrVersion) -> Self {
+        Self {
+            data,
+            pos: 0,
+            version,
+        }
+    }
+
+    pub fn version(&self) -> NdrVersion {
+        self.version
+    }
+
+    pub fn set_version(&mut self, version: NdrVersion) {
+        self.version = version;
+    }
+
+    /// Reads conformant array size header (u32 in NDR20, u64 in NDR64).
+    pub fn read_conformant_header(&mut self) -> Result<u64, CoreError> {
+        match self.version {
+            NdrVersion::Ndr20 => Ok(self.read_u32()? as u64),
+            NdrVersion::Ndr64 => self.read_u64(),
+        }
+    }
+
+    /// Reads varying array offset & count headers (2x u32 in NDR20, 2x u64 in NDR64).
+    pub fn read_varying_header(&mut self) -> Result<(u64, u64), CoreError> {
+        match self.version {
+            NdrVersion::Ndr20 => {
+                let off = self.read_u32()? as u64;
+                let count = self.read_u32()? as u64;
+                Ok((off, count))
+            }
+            NdrVersion::Ndr64 => {
+                let off = self.read_u64()?;
+                let count = self.read_u64()?;
+                Ok((off, count))
+            }
+        }
+    }
+
+    /// Reads pointer referent identifier (4-byte in NDR20, 8-byte in NDR64).
+    pub fn read_referent(&mut self) -> Result<u64, CoreError> {
+        match self.version {
+            NdrVersion::Ndr20 => Ok(self.read_u32()? as u64),
+            NdrVersion::Ndr64 => self.read_u64(),
+        }
     }
 
     #[inline]
@@ -292,20 +512,21 @@ impl NdrSerialize for NdrUnicodeString {
         let mut utf16_bytes = encode_utf16le(&self.0);
         // Append NUL-NUL UTF-16 terminator
         utf16_bytes.extend_from_slice(&[0x00, 0x00]);
-        let char_count = (utf16_bytes.len() / 2) as u32;
+        let char_count = utf16_bytes.len() / 2;
 
-        writer.write_u32(char_count); // MaxCount
-        writer.write_u32(0); // Offset
-        writer.write_u32(char_count); // ActualCount
+        writer.write_conformant_header(char_count);
+        writer.write_varying_header(0, char_count);
         writer.write_bytes(&utf16_bytes);
+        if writer.version().is_ndr64() {
+            writer.align(8);
+        }
     }
 }
 
 impl NdrDeserialize for NdrUnicodeString {
     fn ndr_deserialize(reader: &mut NdrReader<'_>) -> Result<Self, CoreError> {
-        let max_count = reader.read_u32()?;
-        let _offset = reader.read_u32()?;
-        let actual_count = reader.read_u32()?;
+        let max_count = reader.read_conformant_header()?;
+        let (_offset, actual_count) = reader.read_varying_header()?;
 
         if actual_count > max_count || actual_count > 65536 {
             return Err(CoreError::ProtocolError(format!(
@@ -316,6 +537,9 @@ impl NdrDeserialize for NdrUnicodeString {
 
         let byte_len = (actual_count as usize) * 2;
         let raw = reader.read_bytes(byte_len)?;
+        if reader.version().is_ndr64() {
+            let _ = reader.align(8);
+        }
         // Strip trailing NUL UTF-16 code unit if present
         let stripped = if raw.len() >= 2 && raw[raw.len() - 2..] == [0, 0] {
             &raw[..raw.len() - 2]
@@ -677,5 +901,54 @@ mod tests {
             unpacked.domain_sid.to_string(),
             "S-1-5-21-3623811015-3361044348-30300820"
         );
+    }
+
+    #[test]
+    fn test_ndr64_transfer_syntax_and_marshaling() {
+        // Test RpcSyntaxId constants
+        let ndr20 = RpcSyntaxId::ndr20();
+        assert_eq!(ndr20.version_major, 2);
+        assert_eq!(ndr20.version_minor, 0);
+
+        let ndr64 = RpcSyntaxId::ndr64();
+        assert_eq!(ndr64.version_major, 1);
+        assert_eq!(ndr64.version_minor, 0);
+        assert_eq!(ndr64.uuid.to_string(), "71710533-beba-4937-8319-b5dbef9ccc36");
+
+        let bytes20 = ndr64.to_le_bytes();
+        let parsed = RpcSyntaxId::from_le_bytes(bytes20);
+        assert_eq!(parsed, ndr64);
+
+        // Test NDR64 Writer headers
+        let mut w = NdrWriter::new_ndr64();
+        assert!(w.version().is_ndr64());
+        w.write_conformant_header(100);
+        w.write_varying_header(0, 100);
+        w.write_referent(0x1234_5678_9ABC_DEF0);
+
+        let pdu = w.into_bytes();
+        // 8 bytes conformant + 8 bytes offset + 8 bytes count + 8 bytes referent = 32 bytes
+        assert_eq!(pdu.len(), 32);
+
+        let mut r = NdrReader::new_ndr64(&pdu);
+        assert!(r.version().is_ndr64());
+        assert_eq!(r.read_conformant_header().unwrap(), 100);
+        assert_eq!(r.read_varying_header().unwrap(), (0, 100));
+        assert_eq!(r.read_referent().unwrap(), 0x1234_5678_9ABC_DEF0);
+
+        // Test NDR64 Unicode String
+        let mut str_writer = NdrWriter::new_ndr64();
+        let ustr = NdrUnicodeString::new("TargetServer");
+        ustr.ndr_serialize(&mut str_writer);
+
+        let str_bytes = str_writer.into_bytes();
+        // "TargetServer" = 12 chars + 1 NUL = 13 code units (26 bytes)
+        // 8 bytes max + 8 bytes offset + 8 bytes actual = 24 bytes header
+        // 26 bytes data + 6 bytes pad to 8 = 32 bytes data -> total 56 bytes
+        assert_eq!(str_bytes.len() % 8, 0);
+
+        let mut str_reader = NdrReader::new_ndr64(&str_bytes);
+        let decoded = NdrUnicodeString::ndr_deserialize(&mut str_reader).unwrap();
+        assert_eq!(decoded.as_str(), "TargetServer");
     }
 }

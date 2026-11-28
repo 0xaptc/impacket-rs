@@ -7,6 +7,7 @@ use impacket_auth::{
     compute_ntlm_hashes_with_compat, compute_ntlmv2_response, ntlm_flags,
     NtlmAuthenticateMessage, NtlmChallengeMessage, NtlmNegotiateMessage,
 };
+use impacket_core::auth::{Authenticatable, Credential};
 use impacket_core::{encode_utf16le, AdCompatProfile, CoreError, FileTime, NtlmHashes};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -259,7 +260,35 @@ impl<S: Read + Write> MssqlClient<S> {
             ))
         }
     }
+}
 
+impl<S: Read + Write + Send> Authenticatable for MssqlClient<S> {
+    async fn authenticate(&mut self, creds: &Credential) -> Result<(), CoreError> {
+        match creds {
+            Credential::Password { domain, username, password } => {
+                if domain.is_empty() {
+                    self.login_sql(username, password.expose_secret(), "")
+                } else {
+                    self.login_windows(username, password.expose_secret(), domain, None, "")
+                }
+            }
+            Credential::NtHash { domain, username, hashes } => {
+                self.login_windows(username, "", domain, Some(hashes), "")
+            }
+            Credential::Anonymous => {
+                self.login_sql("guest", "", "")
+            }
+            other => {
+                Err(CoreError::ProtocolError(format!(
+                    "Credential kind '{}' not supported for MSSQL TDS login",
+                    other.kind().name()
+                )))
+            }
+        }
+    }
+}
+
+impl<S: Read + Write> MssqlClient<S> {
     /// Executes a SQL batch query and returns columns, rows, info messages, and affected row count.
     pub fn query(&mut self, sql: &str) -> Result<QueryResult, CoreError> {
         let mut payload = Vec::with_capacity(22 + sql.len() * 2);

@@ -21,4 +21,5 @@ docs/INTERNAL_*
 scripts/
 resource/
 resources/
+.knowledge/raw_text/
 /graft/
