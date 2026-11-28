@@ -65,7 +65,7 @@ pub use tgs::{
     Krb5TgsRep, Krb5TgsReq,
 };
 
-pub use ticketer::{forge_diamond_ticket, forge_ticket, TicketOptions};
+pub use ticketer::{forge_diamond_ticket, forge_sapphire_ticket, forge_ticket, TicketOptions};
 
 use impacket_core::{encode_hex, AdCompatProfile, CoreError};
 use std::io::{Read, Write};

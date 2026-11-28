@@ -31,6 +31,7 @@ pub use smbd::{
 pub use transform::{is_transform_header, Smb3EncryptionState, SmbCipherAlgorithm};
 
 use impacket_auth::{NtlmChallengeMessage, NtlmNegotiateMessage};
+use impacket_core::auth::{Authenticatable, Credential};
 use impacket_core::{encode_utf16le, AdCompatProfile, CoreError, FileTime, NtStatus};
 use impacket_ndr::{ndr_struct, NdrDeserialize, NdrReader, NdrSerialize, NdrWriter};
 use std::io::{Read, Write};
@@ -362,6 +363,8 @@ pub mod create_disposition {
 
 /// SMB2 `CreateOptions` / `DesiredAccess` flags commonly used for file transfer.
 pub mod file_access {
+    pub const FILE_READ_DATA: u32 = 0x0000_0001;
+    pub const FILE_WRITE_DATA: u32 = 0x0000_0002;
     pub const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
     pub const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     pub const FILE_DELETE_ON_CLOSE: u32 = 0x0000_1000;
@@ -622,6 +625,93 @@ pub fn build_smb2_pipe_transceive_request(
     writer.write_bytes(rpc_pdu);
 
     writer.into_bytes()
+}
+
+/// Sentinel File ID for SMB2 related operations in compound request chains (`[MS-SMB2]` 2.2.14).
+pub const SMB2_COMPOUND_FILE_ID: [u8; 16] = [0xFF; 16];
+
+/// Builds a compounded SMB2 request PDU from a sequence of individual SMB2 commands (`[MS-SMB2]` 3.2.4.1.4).
+/// If `related` is true, sets `SMB2_FLAGS_RELATED_OPERATIONS` (0x00000004) on all commands after the first.
+pub fn build_compound_request(commands: &[Vec<u8>], related: bool) -> Result<Vec<u8>, CoreError> {
+    if commands.is_empty() {
+        return Err(CoreError::ProtocolError("Compound request cannot be empty".into()));
+    }
+    if commands.len() == 1 {
+        return Ok(commands[0].clone());
+    }
+
+    let mut out = Vec::new();
+    let num_cmds = commands.len();
+
+    for (idx, cmd) in commands.iter().enumerate() {
+        if cmd.len() < 64 {
+            return Err(CoreError::BufferUnderflow { needed: 64, available: cmd.len() });
+        }
+        let mut cur = cmd.clone();
+
+        // If related and not the first command, set SMB2_FLAGS_RELATED_OPERATIONS (0x00000004)
+        if related && idx > 0 {
+            let mut flags = u32::from_le_bytes([cur[16], cur[17], cur[18], cur[19]]);
+            flags |= 0x0000_0004; // SMB2_FLAGS_RELATED_OPERATIONS
+            cur[16..20].copy_from_slice(&flags.to_le_bytes());
+        }
+
+        let is_last = idx == num_cmds - 1;
+        if !is_last {
+            // Pad to 8-byte boundary
+            let rem = cur.len() % 8;
+            let pad = if rem != 0 { 8 - rem } else { 0 };
+            let next_command_offset = (cur.len() + pad) as u32;
+
+            // Set NextCommand at byte offset 20..24
+            cur[20..24].copy_from_slice(&next_command_offset.to_le_bytes());
+            out.extend_from_slice(&cur);
+            if pad > 0 {
+                out.extend_from_slice(&vec![0u8; pad]);
+            }
+        } else {
+            // Last command: NextCommand MUST be 0
+            cur[20..24].copy_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&cur);
+        }
+    }
+
+    Ok(out)
+}
+
+/// Parses a compounded SMB2 response buffer into individual response PDU slices (`[MS-SMB2]` 3.2.5.1.9).
+pub fn parse_compound_responses(data: &[u8]) -> Result<Vec<Vec<u8>>, CoreError> {
+    let mut responses = Vec::new();
+    let mut offset = 0;
+
+    while offset < data.len() {
+        if offset + 64 > data.len() {
+            return Err(CoreError::BufferUnderflow { needed: offset + 64, available: data.len() });
+        }
+        if data[offset..offset + 4] != Smb2Header::MAGIC {
+            return Err(CoreError::ProtocolError("Invalid SMB2 magic in compound response".into()));
+        }
+
+        let next_cmd = u32::from_le_bytes([
+            data[offset + 20],
+            data[offset + 21],
+            data[offset + 22],
+            data[offset + 23],
+        ]) as usize;
+
+        if next_cmd == 0 {
+            responses.push(data[offset..].to_vec());
+            break;
+        } else {
+            if offset + next_cmd > data.len() {
+                return Err(CoreError::BufferUnderflow { needed: offset + next_cmd, available: data.len() });
+            }
+            responses.push(data[offset..offset + next_cmd].to_vec());
+            offset += next_cmd;
+        }
+    }
+
+    Ok(responses)
 }
 
 /// Builds an `SMB2_QUERY_DIRECTORY` Request (`0x000E`) (`[MS-SMB2] 2.2.33`).
@@ -1022,6 +1112,8 @@ pub struct SmbConnection {
     encryption: Option<transform::Smb3EncryptionState>,
     /// Whether encryption is actively required for outgoing requests.
     encryption_required: bool,
+    /// Active Directory compatibility profile for this session.
+    compat_profile: AdCompatProfile,
 }
 
 impl SmbConnection {
@@ -1129,6 +1221,7 @@ impl SmbConnection {
             session_key: [0u8; 16],
             encryption: None,
             encryption_required: false,
+            compat_profile: profile,
         };
         // Offer the full SMB2/3 dialect set for this profile, including SMB 3.1.1.
         let dialects = SmbDialect::dialects_for_profile(profile);
@@ -1278,11 +1371,15 @@ impl SmbConnection {
         };
 
         // Derive SMB 3.x transport encryption keys (`[MS-SMB2]` 3.1.4.2).
+        let cipher_algo = match self.compat_profile {
+            AdCompatProfile::ModernHardened2025 => transform::SmbCipherAlgorithm::Aes256Gcm,
+            _ => transform::SmbCipherAlgorithm::Aes128Gcm,
+        };
         self.encryption = match self.negotiated_dialect {
             0x0311 => Some(transform::Smb3EncryptionState::new_smb311(
                 &session_key,
                 &self.preauth,
-                transform::SmbCipherAlgorithm::Aes128Gcm,
+                cipher_algo,
             )),
             0x0300 | 0x0302 => Some(transform::Smb3EncryptionState::new_smb30(&session_key)),
             _ => None,
@@ -1316,6 +1413,32 @@ impl SmbConnection {
         self.encryption_required = enable;
         Ok(())
     }
+}
+
+impl Authenticatable for SmbConnection {
+    async fn authenticate(&mut self, creds: &Credential) -> Result<(), CoreError> {
+        let (user, domain, smb_cred) = match creds {
+            Credential::Password { domain, username, password } => {
+                (username.as_str(), domain.as_str(), SmbCredential::Password(password.expose_secret().to_string()))
+            }
+            Credential::NtHash { domain, username, hashes } => {
+                (username.as_str(), domain.as_str(), SmbCredential::NtlmHashes(hashes.clone()))
+            }
+            Credential::Anonymous => {
+                ("", "", SmbCredential::Password(String::new()))
+            }
+            other => {
+                return Err(CoreError::ProtocolError(format!(
+                    "Credential kind '{}' not supported for direct SMB NTLM login (use Password, NtHash, or Anonymous)",
+                    other.kind().name()
+                )));
+            }
+        };
+        self.login(user, domain, &smb_cred, "WORKSTATION")
+    }
+}
+
+impl SmbConnection {
 
     /// `SMB2_TREE_CONNECT` to `\\<host>\IPC$` (or any share), storing the returned `TreeId`.
     pub fn tree_connect(&mut self, unc_path: &str) -> Result<u32, CoreError> {
@@ -1506,6 +1629,199 @@ impl SmbConnection {
         }
         let _ = self.close_file(fid);
         Ok(())
+    }
+
+    /// Transacts a compounded SMB2 request sequence and parses individual responses (`[MS-SMB2]` 3.2.4.1.4).
+    pub fn send_compound(&mut self, mut compound_pdu: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreError> {
+        self.sign(&mut compound_pdu);
+        let resp = self.send(&compound_pdu)?;
+        parse_compound_responses(&resp)
+    }
+
+    /// Uploads a file using an SMB2 related compound chain:
+    /// `CREATE` (open/overwrite) + `WRITE` (data) + `CLOSE`
+    /// Executed in a SINGLE network round trip!
+    pub fn compound_write_file(&mut self, path: &str, data: &[u8]) -> Result<u32, CoreError> {
+        let mid1 = self.next_mid();
+        let mid2 = self.next_mid();
+        let mid3 = self.next_mid();
+
+        let req_create = build_smb2_create_request(
+            mid1,
+            self.session_id,
+            self.tree_id,
+            path,
+            file_access::GENERIC_WRITE | file_access::FILE_WRITE_DATA | file_access::SYNCHRONIZE,
+            0,
+            0x0000_0007, // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            create_disposition::OVERWRITE_IF,
+            file_access::FILE_NON_DIRECTORY_FILE,
+        );
+
+        let req_write = build_smb2_write_request(
+            mid2,
+            self.session_id,
+            self.tree_id,
+            SMB2_COMPOUND_FILE_ID,
+            0,
+            data,
+        );
+
+        let req_close = build_smb2_close_request(
+            mid3,
+            self.session_id,
+            self.tree_id,
+            SMB2_COMPOUND_FILE_ID,
+        );
+
+        let compound = build_compound_request(&[req_create, req_write, req_close], true)?;
+        let parts = self.send_compound(compound)?;
+
+        if parts.len() < 3 {
+            return Err(CoreError::ProtocolError(format!(
+                "Compounded write expected 3 responses, got {}",
+                parts.len()
+            )));
+        }
+
+        let status_create = Self::header_status(&parts[0])?;
+        if !status_create.is_success() {
+            return Err(CoreError::NtStatus(status_create));
+        }
+
+        let status_write = Self::header_status(&parts[1])?;
+        if !status_write.is_success() {
+            return Err(CoreError::NtStatus(status_write));
+        }
+
+        let status_close = Self::header_status(&parts[2])?;
+        if !status_close.is_success() {
+            return Err(CoreError::NtStatus(status_close));
+        }
+
+        let count = if parts[1].len() >= 64 + 8 {
+            u32::from_le_bytes([parts[1][68], parts[1][69], parts[1][70], parts[1][71]])
+        } else {
+            data.len() as u32
+        };
+
+        Ok(count)
+    }
+
+    /// Downloads a file using an SMB2 related compound chain:
+    /// `CREATE` (open) + `READ` (data) + `CLOSE`
+    /// Executed in a SINGLE network round trip!
+    pub fn compound_read_file(&mut self, path: &str, offset: u64, length: u32) -> Result<Vec<u8>, CoreError> {
+        let mid1 = self.next_mid();
+        let mid2 = self.next_mid();
+        let mid3 = self.next_mid();
+
+        let req_create = build_smb2_create_request(
+            mid1,
+            self.session_id,
+            self.tree_id,
+            path,
+            file_access::GENERIC_READ | file_access::FILE_READ_DATA | file_access::SYNCHRONIZE,
+            0,
+            0x0000_0007,
+            create_disposition::OPEN,
+            file_access::FILE_NON_DIRECTORY_FILE,
+        );
+
+        let req_read = build_smb2_read_request(
+            mid2,
+            self.session_id,
+            self.tree_id,
+            SMB2_COMPOUND_FILE_ID,
+            offset,
+            length,
+        );
+
+        let req_close = build_smb2_close_request(
+            mid3,
+            self.session_id,
+            self.tree_id,
+            SMB2_COMPOUND_FILE_ID,
+        );
+
+        let compound = build_compound_request(&[req_create, req_read, req_close], true)?;
+        let parts = self.send_compound(compound)?;
+
+        if parts.len() < 3 {
+            return Err(CoreError::ProtocolError(format!(
+                "Compounded read expected 3 responses, got {}",
+                parts.len()
+            )));
+        }
+
+        let status_create = Self::header_status(&parts[0])?;
+        if !status_create.is_success() {
+            return Err(CoreError::NtStatus(status_create));
+        }
+
+        let status_read = Self::header_status(&parts[1])?;
+        if !status_read.is_success() {
+            return Err(CoreError::NtStatus(status_read));
+        }
+
+        let status_close = Self::header_status(&parts[2])?;
+        if !status_close.is_success() {
+            return Err(CoreError::NtStatus(status_close));
+        }
+
+        let read_pdu = &parts[1];
+        if read_pdu.len() < 80 {
+            return Err(CoreError::BufferUnderflow { needed: 80, available: read_pdu.len() });
+        }
+        let data_offset = read_pdu[66] as usize;
+        let data_len = u32::from_le_bytes([read_pdu[68], read_pdu[69], read_pdu[70], read_pdu[71]]) as usize;
+
+        if data_offset + data_len > read_pdu.len() {
+            return Err(CoreError::BufferUnderflow {
+                needed: data_offset + data_len,
+                available: read_pdu.len(),
+            });
+        }
+
+        Ok(read_pdu[data_offset..data_offset + data_len].to_vec())
+    }
+
+    /// Connects to a named pipe on `IPC$` and streams its content until EOF (Zero-Disk Named Pipe streaming).
+    pub fn read_named_pipe_stream(&mut self, pipe_name: &str) -> Result<Vec<u8>, CoreError> {
+        let tree_ipc = self.tree_connect_share("127.0.0.1", "IPC$")?;
+        let mid = self.next_mid();
+        let formatted_pipe = if pipe_name.starts_with(r"\PIPE\") || pipe_name.starts_with(r"/PIPE/") {
+            pipe_name.to_string()
+        } else {
+            format!(r"\PIPE\{}", pipe_name.trim_start_matches('\\').trim_start_matches('/'))
+        };
+        let req = build_smb2_create_pipe_request(mid, self.session_id, tree_ipc, &formatted_pipe);
+        let resp = self.send_signed(req)?;
+        let status = Self::header_status(&resp)?;
+        if !status.is_success() {
+            return Err(CoreError::NtStatus(status));
+        }
+        if resp.len() < 144 {
+            return Err(CoreError::BufferUnderflow { needed: 144, available: resp.len() });
+        }
+        let fid: [u8; 16] = resp[128..144].try_into().unwrap();
+
+        let mut out = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            match self.read_file(fid, offset, 4096) {
+                Ok(chunk) if !chunk.is_empty() => {
+                    offset += chunk.len() as u64;
+                    out.extend_from_slice(&chunk);
+                    if chunk.len() < 4096 {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = self.close_file(fid);
+        Ok(out)
     }
 
     /// Deletes a file by opening it with `DELETE` access + `FILE_DELETE_ON_CLOSE`, then closing.
@@ -1914,5 +2230,54 @@ mod tests {
         assert_eq!(&logoff[0..4], b"\xFESMB");
         assert_eq!(u16::from_le_bytes([logoff[12], logoff[13]]), smb2_cmd::LOGOFF);
         assert_eq!(u16::from_le_bytes([logoff[64], logoff[65]]), 4); // StructureSize = 4
+    }
+
+    #[test]
+    fn test_build_compound_request_related_and_unrelated() {
+        let cmd1 = build_smb2_tree_disconnect_request(1, 0x100, 0x10);
+        let cmd2 = build_smb2_close_request(2, 0x100, 0x10, [0xAA; 16]);
+
+        // Unrelated compound request
+        let compound_unrelated = build_compound_request(&[cmd1.clone(), cmd2.clone()], false).unwrap();
+        assert!(compound_unrelated.len() >= cmd1.len() + cmd2.len());
+
+        let next_cmd_offset = u32::from_le_bytes([
+            compound_unrelated[20],
+            compound_unrelated[21],
+            compound_unrelated[22],
+            compound_unrelated[23],
+        ]);
+        assert_eq!(next_cmd_offset % 8, 0);
+        assert_eq!(next_cmd_offset as usize, ((cmd1.len() + 7) / 8) * 8);
+
+        // Command 2 flags should NOT have SMB2_FLAGS_RELATED_OPERATIONS (0x04)
+        let flags2 = u32::from_le_bytes([
+            compound_unrelated[next_cmd_offset as usize + 16],
+            compound_unrelated[next_cmd_offset as usize + 17],
+            compound_unrelated[next_cmd_offset as usize + 18],
+            compound_unrelated[next_cmd_offset as usize + 19],
+        ]);
+        assert_eq!(flags2 & 0x0000_0004, 0);
+
+        // Related compound request
+        let compound_related = build_compound_request(&[cmd1, cmd2], true).unwrap();
+        let flags2_rel = u32::from_le_bytes([
+            compound_related[next_cmd_offset as usize + 16],
+            compound_related[next_cmd_offset as usize + 17],
+            compound_related[next_cmd_offset as usize + 18],
+            compound_related[next_cmd_offset as usize + 19],
+        ]);
+        assert_ne!(flags2_rel & 0x0000_0004, 0);
+
+        // Parse responses roundtrip
+        let parsed = parse_compound_responses(&compound_unrelated).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(&parsed[0][0..4], b"\xFESMB");
+        assert_eq!(&parsed[1][0..4], b"\xFESMB");
+    }
+
+    #[test]
+    fn test_smb2_compound_sentinel_constants() {
+        assert_eq!(SMB2_COMPOUND_FILE_ID, [0xFF; 16]);
     }
 }

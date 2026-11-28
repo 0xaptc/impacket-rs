@@ -19,4 +19,7 @@ test_*.txt
 docs/INTERNAL_*
 .upstream-sha
 scripts/
+resource/
+resources/
+.knowledge/raw_text/
 /graft/

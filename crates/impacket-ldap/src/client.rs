@@ -6,6 +6,7 @@ use impacket_auth::{
     spnego::{extract_embedded_auth_token, NegTokenInit, NegTokenResp},
     NtlmAuthenticateMessage, NtlmChallengeMessage, NtlmNegotiateMessage,
 };
+use impacket_core::auth::{Authenticatable, Credential};
 use impacket_core::{AdCompatProfile, CoreError, FileTime, NtlmHashes, TargetSpec, TransportStream};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -330,6 +331,32 @@ impl<S: Read + Write> LdapClient<S> {
         let _ = final_resp;
         Ok(())
     }
+}
+
+impl<S: Read + Write + Send> Authenticatable for LdapClient<S> {
+    async fn authenticate(&mut self, creds: &Credential) -> Result<(), CoreError> {
+        match creds {
+            Credential::Password { domain, username, password } => {
+                let hashes = impacket_auth::compute_ntlm_hashes(password.expose_secret());
+                self.bind_ntlm(username, domain, &hashes, None)
+            }
+            Credential::NtHash { domain, username, hashes } => {
+                self.bind_ntlm(username, domain, hashes, None)
+            }
+            Credential::Anonymous => {
+                self.bind_simple("", "")
+            }
+            other => {
+                Err(CoreError::ProtocolError(format!(
+                    "Credential kind '{}' not supported for direct LDAP NTLM/Simple bind",
+                    other.kind().name()
+                )))
+            }
+        }
+    }
+}
+
+impl<S: Read + Write> LdapClient<S> {
 
     /// Performs an LDAP search query and collects all matching entries.
     ///

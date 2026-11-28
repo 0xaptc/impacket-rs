@@ -50,7 +50,7 @@ pub use efsr::{
     EfsrClient, EFSR_INTERFACE_UUID, EFSR_PIPE, EFSR_VERSION_MAJOR, EFSR_VERSION_MINOR,
 };
 pub use even6::{Even6Client, EvtEventRecord, EVEN6_INTERFACE_UUID, EVEN6_NAMED_PIPE, EVEN6_VERSION_MAJOR, EVEN6_VERSION_MINOR};
-pub use exec::{atexec, dcomexec, psexec, smbexec, wmiexec, DcomObject};
+pub use exec::{atexec, build_zero_disk_cmd_line, dcomexec, psexec, smbexec, wmiexec, DcomObject};
 pub use fsrvp::{
     FsrvpClient, FSRVP_INTERFACE_UUID, FSRVP_PIPE, FSRVP_VERSION_MAJOR, FSRVP_VERSION_MINOR,
 };
@@ -97,3 +97,10 @@ pub use wkst::{
     NetJoinStatus, WkstClient, WkstaInfo100, WkstaUserInfo1, WKST_INTERFACE_UUID,
     WKST_VERSION_MAJOR, WKST_VERSION_MINOR,
 };
+
+// Re-export verification trailer and NDR transfer syntax types from impacket-dcerpc & impacket-ndr
+pub use impacket_dcerpc::{
+    rpc_sec_vt_bitmask, rpc_sec_vt_command, RpcSecVtHeader2, RpcVerificationTrailer,
+    RPC_SEC_VT_SIGNATURE,
+};
+pub use impacket_ndr::{NdrVersion, RpcSyntaxId};

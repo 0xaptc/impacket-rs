@@ -22,11 +22,19 @@ pub mod version {
     );
 }
 
+pub mod auth;
 pub mod der;
 pub mod net;
 pub mod transport;
 pub mod vault;
+pub mod winrm;
 
+pub use auth::{AuthKind, Authenticatable, Credential};
+pub use winrm::{
+    build_command_soap, build_create_shell_soap, build_delete_shell_soap, build_receive_soap,
+    parse_command_id, parse_command_output, parse_shell_id, WinRmConfig, WINRM_HTTPS_PORT,
+    WINRM_HTTP_PORT, WINRM_RESOURCE_SHELL,
+};
 pub use net::{
     cldap_ping, ports as ad_ports, probe_host, probe_targets, CldapDcInfo, DiscoveredHost,
     IpRange, IpRangeIter, ParseIpRangeError, ProberConfig, TargetList,
@@ -374,6 +382,40 @@ impl TargetSpec {
     pub fn with_hashes(mut self, hashes_str: &str) -> Result<Self, CoreError> {
         self.hashes = Some(NtlmHashes::parse(hashes_str)?);
         Ok(self)
+    }
+
+    pub fn with_password(mut self, password: &str) -> Self {
+        self.password = Some(SecretString::new(password));
+        self
+    }
+
+    pub fn with_kerberos(mut self, enabled: bool) -> Self {
+        self.use_kerberos = enabled;
+        self
+    }
+
+    pub fn with_no_pass(mut self, no_pass: bool) -> Self {
+        self.no_pass = no_pass;
+        self
+    }
+
+    pub fn with_aes_key(mut self, key_hex: &str) -> Result<Self, CoreError> {
+        let key = decode_hex(key_hex.trim()).map_err(|_| {
+            CoreError::InvalidHex(format!("Invalid AES key hex string: '{}'", key_hex))
+        })?;
+        self.aes_key = Some(key);
+        self.use_kerberos = true;
+        Ok(self)
+    }
+
+    pub fn with_dc_ip(mut self, ip: impl Into<String>) -> Self {
+        self.dc_ip = Some(ip.into());
+        self
+    }
+
+    pub fn with_target_ip(mut self, ip: impl Into<String>) -> Self {
+        self.target_ip = Some(ip.into());
+        self
     }
 
     pub fn with_compat_profile(mut self, profile: AdCompatProfile) -> Self {

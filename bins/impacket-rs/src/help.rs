@@ -755,7 +755,7 @@ examples:
   impacket-rs bloodhound corp.local/admin:Password123@dc01 -o bloodhound_corp.zip
   impacket-rs bloodhound corp.local/admin@dc01 -hashes :31d6cfe0d16ae931b73c59d7e0c089c0 -json -o ./bh_output/
 "#),
-        "coerce" => Some(r#"Description: Active Directory authentication coercion suite covering MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-FSRVP (ShadowCoerce), and MS-DFSNM (DFSCoerce).
+        "coerce" => Some(r#"Description: Active Directory authentication coercion suite covering MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-FSRVP (ShadowCoerce), MS-DFSNM (DFSCoerce), and MS-TDS (MSSQL Coercion).
 
 usage: impacket-rs coerce [options] -listener <LISTENER> <target>
 
@@ -765,7 +765,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -listener <LISTENER>  Listener host/IP to coerce machine account authentication to
-  -method <METHOD>      Coercion method: all, efsr, rprn, fsrvp, dfsnm (default: all)
+  -method <METHOD>      Coercion method: all, efsr, rprn, fsrvp, dfsnm, mssql (default: all)
   -share <SHARE>        Share name for DFS / FSRVP (default: test)
   -pipe <PIPE>          Named pipe override for EFSR (default: efsrpc, fallback to lsarpc, samr)
 
@@ -971,6 +971,10 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  -base <BASE_DN>       Active Directory LDAP search base DN
+  -graph                Render delegation relationships as an ASCII directed graph
+  -json, --json         Output delegation relationships in machine-readable JSON format
+  -format json          Alternative flag for machine-readable JSON output
 
 authentication:
   -hashes LMHASH:NTHASH
@@ -1250,6 +1254,8 @@ options:
   -db <NAME>             Initial database to connect to (default: master)
   -windows-auth          Use Windows authentication (NTLM/Kerberos)
   -sql-auth              Use native SQL Server authentication
+  -steal-hash <IP>       Force outbound NTLM authentication to listener via xp_dirtree/xp_fileexist
+  -command "<SQL>"       Execute SQL batch query and exit
 
 authentication:
   -hashes LMHASH:NTHASH
@@ -1410,6 +1416,21 @@ examples:
   impacket-rs ntlmrelayx -t ldap://192.168.1.10 -lootdir /tmp/loot
   impacket-rs ntlmrelayx -tf targets.txt -socks
 "#),
+        "opsec" => Some(r#"Description: OPSEC telemetry and event log risk profiler for lateral movement and execution techniques.
+
+usage: impacket-rs opsec <TOOL_NAME|all>
+
+positional arguments:
+  tool: Target tool name (psexec, smbexec, atexec, wmiexec, dcomexec, winrm, all)
+
+options:
+  -h, --help            show this help message and exit
+
+examples:
+  impacket-rs opsec psexec
+  impacket-rs opsec dcomexec
+  impacket-rs opsec all
+"#),
         "owneredit" => Some(r#"Description: Queries or changes Active Directory object owner SID via LDAP.
 
 usage: impacket-rs owneredit [options] <target>
@@ -1563,7 +1584,7 @@ examples:
   impacket-rs rbcd corp.local/jdoe:Pass123!@192.168.1.10 -action read -delegate-to DC01$
   impacket-rs rbcd corp.local/admin:Pass123!@192.168.1.10 -action write -delegate-to DC01$ -delegate-from EVIL$
 "#),
-        "rdp_check" => Some(r#"Description: Audits remote RDP service for TLS encryption, CredSSP / Network Level Authentication (NLA) enforcement, and account validity.
+        "rdp_check" => Some(r#"Description: Audits remote RDP service for TLS encryption, CredSSP / Network Level Authentication (NLA) enforcement, and Restricted Admin Mode ([MS-RDPBCGR], [MS-RRP]).
 
 usage: impacket-rs rdp_check [options] <target>
 
@@ -1571,12 +1592,19 @@ positional arguments:
   target: [host] or [[domain/]username[:password]@]<host>
 
 options:
-  -h, --help            show this help message and exit
-  -port <PORT>           RDP port (default: 3389)
+  -h, --help                  show this help message and exit
+  -port <PORT>                RDP port (default: 3389)
+  -timeout <MS>               Socket timeout in milliseconds (default: 5000)
+  -hashes LM:NT               NTLM hashes for remote registry access
+  -check-restricted-admin     Query remote DisableRestrictedAdmin registry value via SMB [MS-RRP]
+  -enable-restricted-admin    Enable Restricted Admin Mode (DisableRestrictedAdmin=0) via [MS-RRP]
+  -disable-restricted-admin   Disable Restricted Admin Mode (DisableRestrictedAdmin=1) via [MS-RRP]
 
 examples:
   impacket-rs rdp_check 192.168.1.20
   impacket-rs rdp_check corp.local/jdoe:Pass123!@192.168.1.20
+  impacket-rs rdp_check corp.local/admin@192.168.1.20 -hashes :31d6cfe0d16ae931b73c59d7e0c089c0 -check-restricted-admin
+  impacket-rs rdp_check corp.local/admin@192.168.1.20 -hashes :31d6cfe0d16ae931b73c59d7e0c089c0 -enable-restricted-admin
 "#),
         "reg" => Some(r#"Description: Remote Windows Registry CLI manipulation tool over MS-RRP (\PIPE\winreg). Query, add, delete, save, and export remote registry keys and values.
 
@@ -1584,7 +1612,7 @@ usage: impacket-rs reg [options] <target> <action> [key] [options]
 
 positional arguments:
   target: [[domain/]username[:password]@]<targetName or address>
-    action: query | add | delete | save
+    action: query | add | delete | save | dump | export | restricted-admin
 
 options:
   -h, --help            show this help message and exit
@@ -1640,6 +1668,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -port <PORT>           DCE/RPC Endpoint Mapper port (default: 135)
+  -json, --json         Output registered endpoints in machine-readable JSON format
+  -format json          Alternative flag for machine-readable JSON output
 
 authentication:
   -hashes LMHASH:NTHASH
@@ -2006,6 +2036,8 @@ options:
   -spn <SPN>             Service Principal Name (omit for Golden Ticket, specify for Silver Ticket)
   -user-id <RID>         User RID to assign (default: 500 for Administrator)
   -groups <G1,G2,...>    Comma-separated group RIDs (default: 513,512,520,518,519)
+  -diamond <TICKET>      Diamond ticket: elevate genuine TGT (.ccache / .kirbi)
+  -sapphire <PAC_FILE>   Sapphire ticket: transplant authentic PAC (.pac, .ccache, .kirbi)
 
 examples:
   impacket-rs ticketer -domain-sid S-1-5-21-123456789-123456789-123456789 -domain corp.local -nthash aad3b435b51404eeaad3b435b51404ee Administrator
@@ -2200,7 +2232,7 @@ pub fn canonicalize_name(name: &str) -> &'static str {
         "dcomexec" => "dcomexec",
         "smbclient" => "smbclient",
         "smbserver" => "smbserver",
-        "ntlmrelayx" => "ntlmrelayx",
+        "ntlmrelayx" | "relay" => "ntlmrelayx",
         "gettgt" => "getTGT",
         "getst" => "getST",
         "ticketconverter" => "ticketConverter",
@@ -2329,6 +2361,7 @@ pub fn canonicalize_name(name: &str) -> &'static str {
         "hosts" => "hosts",
         "creds" => "creds",
         "credentials" => "creds",
+        "opsec" => "opsec",
         _ => "",
     }
 }
@@ -2356,6 +2389,7 @@ mod tests {
             "atq", "eventlog", "compat-matrix", "parse-target", "ntlm-hash",
             "krb5-asreq", "smb-negotiate", "rpc-interfaces", "bench-ndr",
             "secretsdump-local", "regsecrets", "netfiles", "smbserver", "smbexec", "dcomexec",
+            "opsec",
             "completions", "badsuccessor", "keylistattack", "scan", "cldap", "kerbrute",
             "audit", "hosts", "creds",
         ];

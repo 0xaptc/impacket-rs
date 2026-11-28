@@ -17,9 +17,10 @@ pub mod shell;
 
 pub use addcomputer::{add_computer, build_computer_attributes, generate_computer_password};
 pub use asn1::{
-    filter_and, filter_equality, filter_not, filter_or, filter_present, op_tag, result_code,
-    AttributeModification, BindAuth, LdapAttribute, LdapControl, LdapMessage, ModifyOperation,
-    ProtocolOp, SearchScope, CONTROL_PAGED_RESULTS,
+    filter_and, filter_equality, filter_equality_bytes, filter_not, filter_or, filter_present,
+    op_tag, result_code, unescape_ldap_filter_value, AttributeModification, BindAuth,
+    LdapAttribute, LdapControl, LdapMessage, ModifyOperation, ProtocolOp, SearchScope,
+    CONTROL_PAGED_RESULTS,
 };
 pub use audit::{
     audit_domain_security, AdminCountAccount, AsrepRoastableAccount, DomainSecurityReport,

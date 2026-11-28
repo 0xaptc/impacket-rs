@@ -34,7 +34,9 @@ pub enum EscVulnerability {
     Esc2,
     Esc3,
     Esc4,
+    Esc5,
     Esc6,
+    Esc7,
     Esc8,
     Esc9,
     Esc10,
@@ -48,7 +50,9 @@ impl EscVulnerability {
             Self::Esc2 => "ESC2",
             Self::Esc3 => "ESC3",
             Self::Esc4 => "ESC4",
+            Self::Esc5 => "ESC5",
             Self::Esc6 => "ESC6",
+            Self::Esc7 => "ESC7",
             Self::Esc8 => "ESC8",
             Self::Esc9 => "ESC9",
             Self::Esc10 => "ESC10",
@@ -62,7 +66,9 @@ impl EscVulnerability {
             Self::Esc2 => "Any Purpose EKU or SubCA (Empty EKU) allowing arbitrary certificate usage",
             Self::Esc3 => "Certificate Request Agent (Enrollment Agent) EKU allowing user impersonation",
             Self::Esc4 => "Vulnerable Template Access Control (WriteOwner, WriteDacl, GenericWrite)",
+            Self::Esc5 => "Vulnerable PKI Network Architecture / Container ACLs allowing takeover of CA infrastructure",
             Self::Esc6 => "CA has EDITF_ATTRIBUTESUBJECTALTNAME2 flag enabled allowing SAN specification on all templates",
+            Self::Esc7 => "Vulnerable Certificate Authority Access Control (ManageCA or ManageCertificates granted to low-privileged users)",
             Self::Esc8 => "ADCS Web Enrollment HTTP endpoints (/certsrv) vulnerable to NTLM relay",
             Self::Esc9 => "Template contains CT_FLAG_NO_SECURITY_EXTENSION without strong certificate mapping",
             Self::Esc10 => "Weak certificate mapping enabled on domain controllers",
@@ -167,9 +173,25 @@ pub fn audit_enterprise_ca(
     has_subject_alt_name_flag: bool,
     has_http_web_enrollment: bool,
 ) -> Vec<EscVulnerability> {
+    audit_enterprise_ca_full(has_subject_alt_name_flag, has_http_web_enrollment, false, false)
+}
+
+/// Comprehensive Enterprise Certificate Authority auditor covering ESC5, ESC6, ESC7, and ESC8.
+pub fn audit_enterprise_ca_full(
+    has_subject_alt_name_flag: bool,
+    has_http_web_enrollment: bool,
+    has_vulnerable_ca_acl: bool,
+    has_vulnerable_pki_acl: bool,
+) -> Vec<EscVulnerability> {
     let mut vulns = Vec::new();
+    if has_vulnerable_pki_acl {
+        vulns.push(EscVulnerability::Esc5);
+    }
     if has_subject_alt_name_flag {
         vulns.push(EscVulnerability::Esc6);
+    }
+    if has_vulnerable_ca_acl {
+        vulns.push(EscVulnerability::Esc7);
     }
     if has_http_web_enrollment {
         vulns.push(EscVulnerability::Esc8);
@@ -222,5 +244,11 @@ mod tests {
         let vulns = audit_enterprise_ca(true, true);
         assert!(vulns.contains(&EscVulnerability::Esc6));
         assert!(vulns.contains(&EscVulnerability::Esc8));
+
+        let full_vulns = audit_enterprise_ca_full(true, true, true, true);
+        assert!(full_vulns.contains(&EscVulnerability::Esc5));
+        assert!(full_vulns.contains(&EscVulnerability::Esc6));
+        assert!(full_vulns.contains(&EscVulnerability::Esc7));
+        assert!(full_vulns.contains(&EscVulnerability::Esc8));
     }
 }
